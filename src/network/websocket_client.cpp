@@ -47,8 +47,7 @@ auto WebsocketClient::run(std::string host, std::string port,
         }));
     co_await ws_.async_handshake(host_, "/", asio::use_awaitable);
 
-    OBCX_INFO("WebSocket connected successfully to ws://{}:{}", host_,
-              port_str);
+    OBCX_DEBUG("WebSocket connected to ws://{}:{}", host_, port_str);
 
     start_writer();
 
@@ -64,19 +63,17 @@ auto WebsocketClient::run(std::string host, std::string port,
       on_read({}, beast::buffers_to_string(buffer_.data()));
     }
   } catch (const beast::system_error &se) {
-    if (se.code() != websocket::error::closed &&
-        se.code() != asio::error::operation_aborted) {
-      OBCX_ERROR("WebSocket run error: {}", se.what());
-    }
+    // The owner reports disconnects once per outage from this error code.
+    OBCX_DEBUG("WebSocket ws://{}:{} closed: {}", host_, port_str,
+               se.code().message());
     on_message_(se.code(), "");
   } catch (const std::exception &e) {
-    OBCX_CRITICAL("WebSocket caught unhandled exception: {}", e.what());
+    OBCX_ERROR("WebSocket ws://{}:{} failed: {}", host_, port_str, e.what());
     beast::error_code ec = asio::error::fault;
     on_message_(ec, "");
   }
 
   stop_writer();
-  OBCX_WARN("WebSocket connection closed.");
 }
 
 namespace {

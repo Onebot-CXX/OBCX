@@ -1,5 +1,6 @@
 #include "telegram/network/connection_manager.hpp"
 #include "common/logger.hpp"
+#include "core/bot/operation_error.hpp"
 #include "network/proxy_http_client.hpp"
 #include "telegram/adapter/protocol_adapter.hpp"
 #include "telegram/bot/platform_adapter.hpp"
@@ -62,6 +63,17 @@ void append_multipart_file(std::string &body, std::string_view field_name,
   body += "\r\n\r\n";
   body += file.data;
   body += "\r\n";
+}
+
+// Exception text may carry token-bearing request or download paths.
+auto safe_reason(const std::exception &error, std::string_view token)
+    -> std::string {
+  std::string text = error.what();
+  if (!token.empty())
+    for (auto at = text.find(token); at != std::string::npos;
+         at = text.find(token, at))
+      text.replace(at, token.size(), "<token>");
+  return obcx::bot::redact_bot_diagnostic(text);
 }
 
 auto telegram_http_error(const HttpResponse &response) -> std::runtime_error {
@@ -338,10 +350,11 @@ auto TelegramConnectionManager::send_action_and_wait_async(
     throw std::runtime_error("HTTP client not initialized");
   }
 
+  std::string method;
   try {
     auto payload_json = json::parse(action_payload);
     OBCX_TRACE("Sending Telegram action ({} bytes)", action_payload.size());
-    std::string method = payload_json.value("method", "");
+    method = payload_json.value("method", "");
 
     std::map<std::string, std::string> headers;
     headers["Content-Type"] = "application/json";
@@ -363,9 +376,9 @@ auto TelegramConnectionManager::send_action_and_wait_async(
 
     co_return telegram_api_response_body(response);
 
-  } catch (const std::exception &) {
-    // Native exception text can include token-bearing request/download paths.
-    OBCX_ERROR("Telegram API request failed");
+  } catch (const std::exception &error) {
+    OBCX_ERROR("Telegram {} failed: {}", method.empty() ? "request" : method,
+               safe_reason(error, config_.access_token));
     throw;
   }
 }
@@ -666,12 +679,11 @@ auto TelegramConnectionManager::download_file(std::string file_id)
             std::string("No file_path field in getFile response"));
       }
     } else {
-      throw std::runtime_error(fmt::format(
-          "getFile request failed: {}", std::to_string(response.status_code)));
+      throw std::runtime_error(fmt::format("HTTP {}", response.status_code));
     }
 
-  } catch (const std::exception &) {
-    OBCX_ERROR("Telegram file lookup failed");
+  } catch (const std::exception &error) {
+    OBCX_ERROR("Telegram file lookup failed: {}", safe_reason(error, token));
     throw;
   }
 }
@@ -701,13 +713,12 @@ auto TelegramConnectionManager::download_file_content(
     if (response.is_success()) {
       co_return response.body;
     } else {
-      throw std::runtime_error(
-          fmt::format("File download failed, status code: {}",
-                      std::to_string(response.status_code)));
+      throw std::runtime_error(fmt::format("HTTP {}", response.status_code));
     }
 
-  } catch (const std::exception &) {
-    OBCX_ERROR("Telegram file download failed");
+  } catch (const std::exception &error) {
+    OBCX_ERROR("Telegram file download failed: {}",
+               safe_reason(error, config_.access_token));
     throw;
   }
 }
@@ -836,7 +847,8 @@ void TelegramConnectionManager::retire_account() noexcept {
     // Account/cursor retirement committed even if replacement scheduling fails.
     // Even a diagnostic failure must not hide the authoritative transition.
     try {
-      OBCX_WARN("Telegram account retired; poll rearm unavailable");
+      OBCX_ERROR("Telegram bot account changed, but polling could not "
+                 "restart");
     } catch (...) {
     }
   }
@@ -914,8 +926,11 @@ void TelegramConnectionManager::poll_finished(const std::shared_ptr<Poll> &poll,
                receive_current(poll->receive)) {
       start_polling(); // Genuinely new request, with its own origin/cursor.
     }
+  } catch (const std::exception &error) {
+    OBCX_ERROR("Telegram polling stopped: next request could not start: {}",
+               safe_reason(error, config_.access_token));
   } catch (...) {
-    OBCX_WARN("Telegram poll rearm unavailable");
+    OBCX_ERROR("Telegram polling stopped: next request could not start");
   }
 }
 
@@ -955,10 +970,17 @@ auto TelegramConnectionManager::poll_updates(std::shared_ptr<Poll> poll)
         poll->rearm = false;
         co_return;
       }
-      if (response.is_success() && !response.body.empty())
-        process_updates(response.body, poll);
+      if (response.is_success()) {
+        if (const auto lasted = poll_failures_.recover())
+          OBCX_INFO("Telegram polling recovered after {}",
+                    common::describe_duration(*lasted));
+        if (!response.body.empty())
+          process_updates(response.body, poll);
+      } else if (poll_failures_.fail(std::to_string(response.status_code))) {
+        OBCX_WARN("Telegram polling failed: HTTP {}", response.status_code);
+      }
     }
-  } catch (const std::exception &) {
+  } catch (const std::exception &error) {
     {
       std::lock_guard guard(event_mutex_);
       if (active_poll_ != poll || !is_polling_ || !poll->rearm ||
@@ -966,7 +988,10 @@ auto TelegramConnectionManager::poll_updates(std::shared_ptr<Poll> poll)
         poll->rearm = false;
         co_return;
       }
-      OBCX_WARN("Telegram polling failed; waiting for configured retry");
+      const auto reason = safe_reason(error, poll->receive.access_token);
+      if (poll_failures_.fail(reason))
+        OBCX_WARN("Telegram polling failed: {}; retrying every {}", reason,
+                  common::describe_duration(poll->config.poll_retry_interval));
       poll->retry_timer.expires_after(poll->config.poll_retry_interval);
       should_delay = true;
     }
@@ -1038,8 +1063,9 @@ void TelegramConnectionManager::process_updates(
       // Notice publication's Accepted/null-origin is not cache authority;
       // neither cursor commit nor rearm relies on that compatibility result.
     }
-  } catch (const std::exception &) {
-    OBCX_WARN("Failed to parse Telegram update batch");
+  } catch (const std::exception &error) {
+    OBCX_WARN("Telegram updates could not be read: {}",
+              safe_reason(error, poll->receive.access_token));
   }
 }
 

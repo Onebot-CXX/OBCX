@@ -2,6 +2,7 @@
 #include "tui/tui_sink.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <spdlog/async.h>
 #include <spdlog/sinks/rotating_file_sink.h>
@@ -54,6 +55,9 @@ void Logger::initialize(spdlog::level::level_enum level,
 
       spdlog::register_logger(default_logger_);
       spdlog::set_default_logger(default_logger_);
+      // flush_on(warn) alone leaves quiet trace/debug output buffered for
+      // minutes in the file sink.
+      spdlog::flush_every(std::chrono::seconds(1));
 
       // Do not re-enter initialize through a logging macro inside call_once.
       default_logger_->info("Logger initialized successfully");

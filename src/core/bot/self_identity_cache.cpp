@@ -215,9 +215,15 @@ void SelfIdentityCache::request_refresh() {
           std::lock_guard lock(self->mutex_);
           self->state_ = self->snapshot_ ? State::Ready : State::Unavailable;
         }
-        if (error)
-          OBCX_WARN(
-              "Self identity refresh failed; waiting for configured retry");
+        if (error) {
+          try {
+            std::rethrow_exception(error);
+          } catch (const std::exception &e) {
+            self->refresh_failed(bot::redact_bot_diagnostic(e.what()));
+          } catch (...) {
+            self->refresh_failed("unknown error");
+          }
+        }
         if (self->refresh_pending_)
           self->request_refresh();
         else
@@ -243,13 +249,22 @@ auto SelfIdentityCache::run(std::shared_ptr<SelfIdentityCache> self,
       co_return;
   }
   if (!result.ok()) {
-    OBCX_WARN("Self identity refresh unavailable; retaining same-generation "
-              "snapshot");
+    self->refresh_failed(result.error->message);
     co_return;
   }
+  if (const auto lasted = self->refresh_failures_.recover())
+    OBCX_INFO("Bot {} profile refresh recovered after {}",
+              self->installation_.installation_id,
+              common::describe_duration(*lasted));
   // Native loaders may already have atomically published a transition and
   // retired their transport origins. Never rebase this old completion token.
   (void)self->publish_self(origin, *result.value);
+}
+void SelfIdentityCache::refresh_failed(const std::string_view reason) {
+  if (refresh_failures_.fail(reason))
+    OBCX_WARN("Bot {} profile refresh failed: {}; retrying every {}",
+              installation_.installation_id, reason,
+              common::describe_duration(interval_));
 }
 void SelfIdentityCache::schedule() {
   {

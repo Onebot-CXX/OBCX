@@ -371,10 +371,12 @@ auto run_terminal_stage(std::shared_ptr<OrchestratorState> state,
                  work.actor, work.pipeline, work.stage,
                  actor_result.failure->message, actor_result.failure->code);
     } else if (!routed.ok()) {
-      OBCX_ERROR("Actor '{}' failed in pipeline '{}' stage '{}' [{}], and the "
-                 "ActorFailed pipeline that should handle it also failed",
+      const auto &handler = routed.failures.front();
+      OBCX_ERROR("Actor '{}' failed in pipeline '{}' stage '{}': {} [{}]; its "
+                 "failure handler '{}' also failed: {} [{}]",
                  work.actor, work.pipeline, work.stage,
-                 actor_result.failure->code);
+                 actor_result.failure->message, actor_result.failure->code,
+                 handler.actor, handler.failure.message, handler.failure.code);
     }
   }
 
@@ -392,10 +394,9 @@ void log_terminal_exception(std::exception_ptr exception) {
   try {
     std::rethrow_exception(exception);
   } catch (const std::exception &error) {
-    OBCX_ERROR("Unhandled terminal async orchestration exception: {}",
-               error.what());
+    OBCX_ERROR("Background actor stage crashed: {}", error.what());
   } catch (...) {
-    OBCX_ERROR("Unhandled unknown terminal async orchestration exception");
+    OBCX_ERROR("Background actor stage crashed");
   }
 }
 

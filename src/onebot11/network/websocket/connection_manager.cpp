@@ -1,5 +1,7 @@
 #include "onebot11/network/websocket/connection_manager.hpp"
 #include "../../bot/standard_event_context.hpp"
+#include "common/failure_streak.hpp"
+#include "common/json_utils.hpp"
 #include "common/logger.hpp"
 #include "standard_ws_wire.hpp"
 
@@ -14,6 +16,20 @@
 namespace obcx::network {
 namespace st = obcx::onebot11::bot::standard;
 namespace sd = st::detail;
+namespace {
+// Payloads are compact JSON dumps; a full parse could copy large media.
+auto action_name(std::string_view payload) -> std::string {
+  constexpr std::string_view key = "\"action\":\"";
+  const auto start = payload.find(key);
+  if (start == std::string_view::npos)
+    return "action";
+  const auto begin = start + key.size();
+  const auto end = payload.find('"', begin);
+  if (end == std::string_view::npos || end - begin > 64)
+    return "action";
+  return std::string{payload.substr(begin, end - begin)};
+}
+} // namespace
 
 struct WebSocketConnectionManager::ConnectionState
     : std::enable_shared_from_this<ConnectionState> {
@@ -28,7 +44,8 @@ struct WebSocketConnectionManager::ConnectionState
   void connect(const common::ConnectionConfig &config) {
     std::lock_guard lock(mutex);
     if (retired || running) {
-      OBCX_WARN("ConnectionManager already has a running connection.");
+      OBCX_WARN("OneBot WebSocket connect to {}:{} ignored: already {}",
+                config.host, config.port, retired ? "shut down" : "running");
       return;
     }
     action_timeout = config.action_timeout;
@@ -101,7 +118,7 @@ struct WebSocketConnectionManager::ConnectionState
       const auto epoch = ++self->epoch;
       auto client = std::make_shared<WebsocketClient>(self->ioc);
       self->client = client;
-      OBCX_INFO("Attempting to connect to ws://{}:{}", self->host, self->port);
+      OBCX_DEBUG("Connecting to ws://{}:{}", self->host, self->port);
       asio::co_spawn(self->strand,
                      run_client(self, client, epoch, self->host,
                                 std::to_string(self->port), self->access_token),
@@ -115,6 +132,10 @@ struct WebSocketConnectionManager::ConnectionState
     if (error) {
       ++epoch;
       connected = false;
+      if (failures.fail(error.message()))
+        OBCX_WARN("OneBot WebSocket {}:{} disconnected: {}; reconnecting "
+                  "every 5s",
+                  host, port, error.message());
       requests->fail_all(
           std::make_exception_ptr(boost::system::system_error{error}));
       schedule_reconnect();
@@ -124,6 +145,11 @@ struct WebSocketConnectionManager::ConnectionState
     }
     if (std::exchange(connected, true))
       return;
+    if (const auto lasted = failures.recover())
+      OBCX_INFO("OneBot WebSocket {}:{} reconnected after {}", host, port,
+                common::describe_duration(*lasted));
+    else
+      OBCX_INFO("OneBot WebSocket {}:{} connected", host, port);
     reconnect_timer.cancel(); // Lifecycle runs on strand, as does this timer.
     if (connection_callback)
       connection_callback(true);
@@ -172,7 +198,9 @@ struct WebSocketConnectionManager::ConnectionState
           const std::uint64_t echo = document["echo"];
           if (requests->respond(echo, message))
             return;
-          OBCX_WARN("Received OneBot action response with unknown echo");
+          OBCX_WARN("OneBot reply ignored: request {} is unknown or already "
+                    "timed out",
+                    echo);
         }
         // API-only, including mixed event objects and unknown/malformed echoes.
         return;
@@ -187,8 +215,9 @@ struct WebSocketConnectionManager::ConnectionState
                                          origin);
         }
       }
-    } catch (const nlohmann::json::exception &) {
-      OBCX_WARN("Failed to parse WebSocket message JSON");
+    } catch (const nlohmann::json::exception &error) {
+      OBCX_WARN("OneBot message ignored: {}",
+                common::JsonUtils::describe_error(error));
       return;
     }
     if (auto event = adapter->parse_event(message); event && event_callback)
@@ -198,7 +227,6 @@ struct WebSocketConnectionManager::ConnectionState
     if (!running || retired)
       return;
     reconnect_timer.expires_after(std::chrono::seconds(5));
-    OBCX_INFO("Reconnection scheduled in {}ms", 5000);
     reconnect_timer.async_wait(
         [weak = weak_from_this(),
          expected_epoch = epoch](const beast::error_code &error) {
@@ -225,6 +253,7 @@ struct WebSocketConnectionManager::ConnectionState
       timeout = self->action_timeout;
     }
     auto request = self->requests->start(echo, timeout);
+    const auto action = action_name(payload);
     try {
       co_await asio::co_spawn(
           self->strand,
@@ -253,7 +282,8 @@ struct WebSocketConnectionManager::ConnectionState
                  outcome.response.size());
       co_return std::move(outcome.response);
     case detail::ActionTerminalStatus::Timeout:
-      OBCX_ERROR("OneBot action timed out: echo={}", echo);
+      OBCX_ERROR("OneBot {} timed out after {} (request {})", action,
+                 common::describe_duration(timeout), echo);
       throw std::runtime_error("API request timeout");
     case detail::ActionTerminalStatus::TransportFailure:
     case detail::ActionTerminalStatus::Cancelled:
@@ -303,6 +333,7 @@ struct WebSocketConnectionManager::ConnectionState
   std::uint16_t port{0};
   std::string access_token;
   std::chrono::milliseconds action_timeout{30000};
+  common::FailureStreak failures; // mutex-protected
 };
 
 struct WebSocketConnectionManager::StandardRequest

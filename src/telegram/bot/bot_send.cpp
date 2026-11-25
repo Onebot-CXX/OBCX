@@ -21,12 +21,18 @@ namespace {
 constexpr std::size_t media_bound = 16U * 1024U * 1024U;
 class PreflightError : public std::invalid_argument {
 public:
-  PreflightError(d::BotOperationErrorCode code, const char *message)
+  PreflightError(d::BotOperationErrorCode code, const std::string &message)
       : std::invalid_argument(message), code(code) {}
   d::BotOperationErrorCode code;
 };
 std::size_t item_bound(std::string_view kind) {
   return kind == "photo" ? 10U * 1024U * 1024U : media_bound;
+}
+std::string too_large(std::string_view what, std::uint64_t size,
+                      std::uint64_t limit) {
+  return fmt::format("Telegram {} is {:.1f} MB, over the {:.1f} MB limit", what,
+                     static_cast<double>(size) / (1024 * 1024),
+                     static_cast<double>(limit) / (1024 * 1024));
 }
 void photo_dimensions(const d::MediaMetadata &metadata) {
   if ((metadata.width && *metadata.width >= 10000) ||
@@ -172,16 +178,20 @@ Plan plan(const d::SendMessageRequest &r, bool upload, bool file_read) {
                         if (size) {
                           if (*size == 0)
                             throw std::invalid_argument("empty Telegram media");
-                          if (*size >
-                                  std::min(r.limits.maximum_media_item_bytes,
-                                           item_bound(type)) ||
-                              *size >
-                                  std::min(r.limits.maximum_media_total_bytes,
-                                           media_bound) -
-                                      p.bytes)
+                          const auto item_limit =
+                              std::min(r.limits.maximum_media_item_bytes,
+                                       item_bound(type));
+                          const auto total_limit = std::min(
+                              r.limits.maximum_media_total_bytes, media_bound);
+                          if (*size > item_limit)
                             throw PreflightError(
                                 d::BotOperationErrorCode::MediaTooLarge,
-                                "Telegram preparation byte budget exceeded");
+                                too_large(type, *size, item_limit));
+                          if (*size > total_limit - p.bytes)
+                            throw PreflightError(
+                                d::BotOperationErrorCode::MediaTooLarge,
+                                too_large("media total", p.bytes + *size,
+                                          total_limit));
                           p.bytes += *size;
                         }
                         auto filename =
@@ -263,6 +273,13 @@ bool matches_sent_text(std::string_view returned, std::string_view submitted) {
           submitted.back() == '\n'))
     submitted.remove_suffix(1);
   return matches(submitted);
+}
+std::string text_difference(std::string_view returned,
+                            std::string_view submitted) {
+  const auto at =
+      std::ranges::mismatch(submitted, returned).in1 - submitted.begin();
+  return fmt::format("differs at byte {} (sent {} bytes, got {})", at,
+                     submitted.size(), returned.size());
 }
 struct Execution {
   Execution() {
@@ -440,8 +457,11 @@ asio::awaitable<void> run(const d::SendMessageRequest &r,
           std::min(r.limits.maximum_media_total_bytes, media_bound) -
               retained_bytes);
       if (!maximum)
-        throw PreflightError(d::BotOperationErrorCode::MediaTooLarge,
-                             "Telegram preparation byte budget exhausted");
+        throw PreflightError(
+            d::BotOperationErrorCode::MediaTooLarge,
+            too_large(
+                "media total", retained_bytes,
+                std::min(r.limits.maximum_media_total_bytes, media_bound)));
       std::string data;
       if (const auto *http =
               std::get_if<const d::HttpSource *>(&pending.source)) {
@@ -458,13 +478,14 @@ asio::awaitable<void> run(const d::SendMessageRequest &r,
         // No Range was requested. Partial, empty and redirect responses are not
         // complete media; the isolated transport does not follow redirects.
         if (response.status_code != 200)
-          throw PreflightError(d::BotOperationErrorCode::TransportFailure,
-                               "Telegram HTTP media acquisition did not return "
-                               "a complete successful response");
+          throw PreflightError(
+              d::BotOperationErrorCode::TransportFailure,
+              fmt::format("Telegram media download returned HTTP {}",
+                          response.status_code));
         if (response.body.size() > maximum)
           throw PreflightError(
               d::BotOperationErrorCode::MediaTooLarge,
-              "Telegram HTTP media exceeds preparation budget");
+              too_large(file.type, response.body.size(), maximum));
         if (metadata.size_bytes && *metadata.size_bytes != response.body.size())
           throw std::invalid_argument(
               "Telegram HTTP media size declaration mismatch");
@@ -475,9 +496,8 @@ asio::awaitable<void> run(const d::SendMessageRequest &r,
         data = co_await file_reader->read(std::move(read));
         check();
         if (data.size() > maximum)
-          throw PreflightError(
-              d::BotOperationErrorCode::MediaTooLarge,
-              "Telegram local media exceeds preparation budget");
+          throw PreflightError(d::BotOperationErrorCode::MediaTooLarge,
+                               too_large(file.type, data.size(), maximum));
         if (metadata.size_bytes && *metadata.size_bytes != data.size())
           throw std::invalid_argument(
               "Telegram local media size declaration mismatch");
@@ -555,24 +575,37 @@ asio::awaitable<void> run(const d::SendMessageRequest &r,
                 using B = std::decay_t<decltype(input)>;
                 if constexpr (std::same_as<B, d::RichText>) {
                   if (!native.contains("text") ||
-                      !native.at("text").is_string())
+                      !native.at("text").is_string()) {
                     mismatched("has no text");
-                  else if (!matches_sent_text(
-                               native.at("text").get_ref<const std::string &>(),
-                               native_text(input, 4096).text))
-                    mismatched("text differs from what was sent");
+                  } else {
+                    const auto &returned =
+                        native.at("text").get_ref<const std::string &>();
+                    const auto sent = native_text(input, 4096).text;
+                    if (!matches_sent_text(returned, sent))
+                      mismatched("text " + text_difference(returned, sent));
+                  }
                 } else {
                   const auto kind = media_type(block);
-                  if (!native.contains(kind))
-                    mismatched(fmt::format("was sent as {} but Telegram "
-                                           "returned a different type",
-                                           kind));
-                  else if (!matches_sent_text(
-                               native.value("caption", std::string{}),
-                               native_text(input.caption, 1024).text))
-                    mismatched("caption differs from what was sent");
-                  else if (state.confirmed[begin + n].reusable_media.empty())
+                  if (!native.contains(kind)) {
+                    std::string returned = "an unrecognized type";
+                    for (const auto key :
+                         {"photo", "animation", "video", "video_note", "audio",
+                          "voice", "document", "sticker", "text"})
+                      if (native.contains(key)) {
+                        returned = key;
+                        break;
+                      }
+                    mismatched(fmt::format("came back as {} instead of {}",
+                                           returned, kind));
+                  } else if (const auto returned =
+                                 native.value("caption", std::string{}),
+                             sent = native_text(input.caption, 1024).text;
+                             !matches_sent_text(returned, sent)) {
+                    mismatched("caption " + text_difference(returned, sent));
+                  } else if (state.confirmed[begin + n]
+                                 .reusable_media.empty()) {
                     mismatched(fmt::format("has no reusable {} file", kind));
+                  }
                 }
               },
               block);
@@ -592,7 +625,7 @@ asio::awaitable<void> run(const d::SendMessageRequest &r,
       } else {
         state.error = failure(
             d::BotOperationErrorCode::MalformedResponse,
-            fmt::format("Telegram {} response does not match what was sent: {}",
+            fmt::format("Telegram {} reply did not match what was sent: {}",
                         method.empty() ? "send" : method,
                         mismatch.empty() ? "unrecognized response" : mismatch),
             true);
@@ -619,7 +652,9 @@ asio::awaitable<void> run(const d::SendMessageRequest &r,
     state.unknown = state.in_flight;
     state.error =
         failure(state.unknown ? d::BotOperationErrorCode::OutcomeUnknown : code,
-                "Telegram local media acquisition failed", state.unknown);
+                "Telegram media file read failed: " +
+                    d::redact_bot_diagnostic(error.what()),
+                state.unknown);
   } catch (const network::ImageFetchError &error) {
     const auto code = [&] {
       switch (error.failure()) {
@@ -638,20 +673,22 @@ asio::awaitable<void> run(const d::SendMessageRequest &r,
     state.unknown = state.in_flight;
     state.error =
         failure(state.unknown ? d::BotOperationErrorCode::OutcomeUnknown : code,
-                "Telegram HTTP media acquisition failed", state.unknown);
+                "Telegram media download failed: " +
+                    d::redact_bot_diagnostic(error.what()),
+                state.unknown);
   } catch (const network::HttpClientError &e) {
     state.unknown =
         state.in_flight &&
         e.submission_state() !=
             network::HttpRequestSubmissionState::DefinitelyNotSubmitted;
-    const bool interrupted =
-        e.kind() == network::HttpClientErrorKind::Cancelled ||
-        e.kind() == network::HttpClientErrorKind::Timeout;
-    state.error =
-        failure(state.unknown ? d::BotOperationErrorCode::OutcomeUnknown
-                : interrupted ? d::BotOperationErrorCode::Cancelled
-                              : d::BotOperationErrorCode::TransportFailure,
-                "Telegram transport did not complete", state.unknown);
+    const bool cancelled = e.kind() == network::HttpClientErrorKind::Cancelled;
+    state.error = failure(
+        state.unknown ? d::BotOperationErrorCode::OutcomeUnknown
+        : cancelled   ? d::BotOperationErrorCode::Cancelled
+                      : d::BotOperationErrorCode::TransportFailure,
+        "Telegram " + d::redact_bot_diagnostic(e.what()), state.unknown);
+    // Nothing reached Telegram, so a later attempt cannot duplicate it.
+    state.error->retryable = !state.unknown && !cancelled;
   } catch (const PreflightError &error) {
     state.unknown = state.in_flight;
     state.error = failure(

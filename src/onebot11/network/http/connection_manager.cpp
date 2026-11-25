@@ -1,7 +1,10 @@
 #include "onebot11/network/http/connection_manager.hpp"
 #include "../../bot/standard_event_context.hpp"
 #include "../../bot/standard_execution_codec.hpp"
+#include "common/failure_streak.hpp"
+#include "common/json_utils.hpp"
 #include "common/logger.hpp"
+#include "core/bot/operation_error.hpp"
 #include "network/http_call.hpp"
 #include "onebot11/adapter/protocol_adapter.hpp"
 
@@ -318,14 +321,14 @@ auto HttpConnectionManager::send_action_and_wait_async(
     auto response = co_await client->post(api_path, action_payload, headers);
 
     if (!response.is_success()) {
-      throw std::runtime_error(fmt::format(
-          "HTTP request failed: {}", std::to_string(response.status_code)));
+      throw std::runtime_error(fmt::format("HTTP {}", response.status_code));
     }
 
     co_return response.body;
 
-  } catch (const std::exception &) {
-    OBCX_ERROR("HTTP API request failed");
+  } catch (const std::exception &error) {
+    OBCX_ERROR("OneBot API request failed: {}",
+               obcx::bot::redact_bot_diagnostic(error.what()));
     throw;
   }
 }
@@ -418,6 +421,7 @@ auto HttpConnectionManager::poll_events(
     std::optional<core::SelfIdentityOrigin> first_origin)
     -> asio::awaitable<void> {
   bool first_read = true;
+  common::FailureStreak failures;
   while (is_polling_ && epoch == connection_->epoch) {
     try {
       if (!client) {
@@ -450,15 +454,24 @@ auto HttpConnectionManager::poll_events(
       if (!is_polling_ || epoch != connection_->epoch) {
         break;
       }
-      if (response.is_success() && !response.body.empty()) {
-        process_events(response.body, epoch, origin);
+      if (response.is_success()) {
+        if (const auto lasted = failures.recover())
+          OBCX_INFO("OneBot event polling recovered after {}",
+                    common::describe_duration(*lasted));
+        if (!response.body.empty())
+          process_events(response.body, epoch, origin);
+      } else if (failures.fail(std::to_string(response.status_code))) {
+        OBCX_WARN("OneBot event polling failed: HTTP {}", response.status_code);
       }
 
-    } catch (const std::exception &) {
+    } catch (const std::exception &error) {
       if (!is_polling_ || epoch != connection_->epoch) {
         break;
       }
-      OBCX_WARN("Event polling failed");
+      const auto reason = obcx::bot::redact_bot_diagnostic(error.what());
+      if (failures.fail(reason))
+        OBCX_WARN("OneBot event polling failed: {}; retrying every {}", reason,
+                  common::describe_duration(poll_interval_));
     }
 
     if (!is_polling_ || epoch != connection_->epoch) {
@@ -536,8 +549,9 @@ void HttpConnectionManager::process_events(
           break;
       }
     }
-  } catch (const json::exception &) {
-    OBCX_WARN("Failed to parse event JSON");
+  } catch (const json::exception &error) {
+    OBCX_WARN("OneBot events ignored: {}",
+              common::JsonUtils::describe_error(error));
   }
 }
 

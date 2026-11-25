@@ -11,7 +11,7 @@ auto ProtocolAdapter::parse_event(std::string_view json_str)
   // Avoid the shared parser helper: its diagnostics contain native snippets.
   const auto j = common::json::parse(json_str, nullptr, false);
   if (j.is_discarded()) {
-    OBCX_WARN("OneBot ProtocolAdapter: Failed to parse JSON");
+    OBCX_WARN("OneBot event ignored: malformed JSON");
     return std::nullopt;
   }
 
@@ -81,11 +81,12 @@ auto ProtocolAdapter::parse_event(std::string_view json_str)
         return event;
       }
     }
-  } catch (const std::invalid_argument &) {
-    OBCX_WARN("OneBot event rejected: invalid raw identity");
+  } catch (const std::invalid_argument &error) {
+    OBCX_WARN("OneBot event ignored: {}", error.what());
     return std::nullopt;
-  } catch (const nlohmann::json::exception &) {
-    OBCX_ERROR("OneBot ProtocolAdapter: JSON exception creating event object");
+  } catch (const nlohmann::json::exception &error) {
+    OBCX_WARN("OneBot event ignored: {}",
+              common::JsonUtils::describe_error(error));
     return std::nullopt;
   }
 

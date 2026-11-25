@@ -1,5 +1,6 @@
 #include "network/http_client.hpp"
 
+#include "common/failure_streak.hpp"
 #include "common/logger.hpp"
 #include "network/curl_asio_multi.hpp"
 #include "network/http_client_impl.hpp"
@@ -7,6 +8,8 @@
 #include <boost/system/system_error.hpp>
 #include <cctype>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -239,6 +242,47 @@ auto request_until_owned(std::shared_ptr<HttpClientState> self,
   throw HttpClientError(message, submission_state, kind);
 }
 
+// Process-wide, because callers may create a new client for every request.
+class EndpointHealth {
+public:
+  static auto instance() -> EndpointHealth & {
+    static EndpointHealth health;
+    return health;
+  }
+
+  void failed(const std::string &endpoint, std::string_view method,
+              const std::string &reason) {
+    bool first = false;
+    {
+      std::lock_guard lock(mutex_);
+      first = streaks_[endpoint].fail(reason);
+    }
+    if (first)
+      OBCX_WARN("HTTP {} to {} failed: {}", method, endpoint, reason);
+    else
+      OBCX_DEBUG("HTTP {} to {} failed again: {}", method, endpoint, reason);
+  }
+
+  void succeeded(const std::string &endpoint) {
+    std::optional<std::chrono::steady_clock::duration> lasted;
+    {
+      std::lock_guard lock(mutex_);
+      const auto it = streaks_.find(endpoint);
+      if (it == streaks_.end())
+        return;
+      lasted = it->second.recover();
+      streaks_.erase(it);
+    }
+    if (lasted)
+      OBCX_INFO("HTTP to {} recovered after {}", endpoint,
+                common::describe_duration(*lasted));
+  }
+
+private:
+  std::mutex mutex_;
+  std::map<std::string, common::FailureStreak> streaks_;
+};
+
 } // namespace
 
 HttpClient::HttpClient(asio::io_context &ioc,
@@ -317,15 +361,23 @@ auto HttpClientState::perform(
       method == detail::CurlHttpMethod::Post  ? "POST"
       : method == detail::CurlHttpMethod::Get ? "GET"
                                               : "HEAD";
+  // The path is never logged because Telegram paths carry the bot token.
+  const auto endpoint =
+      settings.config.port == 443 || settings.config.port == 80
+          ? settings.config.host
+          : settings.config.host + ":" + std::to_string(settings.config.port);
   try {
     auto response = co_await driver->perform(std::move(value));
     self->mark_connected();
+    EndpointHealth::instance().succeeded(endpoint);
     co_return make_response(std::move(response));
   } catch (const boost::system::system_error &error) {
     self->connected = false;
-    // The path is not logged because Telegram paths carry the bot token.
-    OBCX_WARN("HTTP {} to {}:{} failed: {}", method_name, settings.config.host,
-              settings.config.port, error.code().message());
+    if (error.code() == asio::error::operation_aborted)
+      OBCX_DEBUG("HTTP {} to {} cancelled", method_name, endpoint);
+    else
+      EndpointHealth::instance().failed(endpoint, method_name,
+                                        error.code().message());
     const auto submission_state =
         method == detail::CurlHttpMethod::Post &&
                 detail::curl_error_definitely_not_submitted(error.code())

@@ -1020,8 +1020,8 @@ auto ActorPackageStager::stage(const ActorPackageStageRequest &request,
               request.expected_process_owned_dependencies.find(needed);
           expected != request.expected_process_owned_dependencies.end() &&
           identity.digest != expected->second.digest) {
-        return fail_stage("process-owned dependency identity changed: " +
-                          needed);
+        return fail_stage(needed + " changed since startup; core libraries "
+                                   "cannot be hot-reloaded");
       }
       const auto [existing, inserted] = process_owned.emplace(needed, identity);
       if (!inserted && existing->second != identity) {
@@ -1264,7 +1264,8 @@ auto ActorPackageStager::stage(const ActorPackageStageRequest &request,
           (identity.digest.empty() ||
            identity.digest != expected->second.digest)) {
         cleanup_failed_stage();
-        return failure("process-owned dependency identity changed: " + needed);
+        return failure(needed + " changed since startup; core libraries cannot "
+                                "be hot-reloaded");
       }
       if (resolved && is_within(package_root, *resolved) &&
           identity.digest.empty()) {

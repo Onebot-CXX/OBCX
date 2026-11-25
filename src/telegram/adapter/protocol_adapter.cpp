@@ -1,12 +1,21 @@
 #include "telegram/adapter/protocol_adapter.hpp"
 #include "common/json_utils.hpp"
 #include "common/logger.hpp"
+#include "core/bot/operation_error.hpp"
 
 #include <nlohmann/json.hpp>
 
 namespace obcx::adapter::telegram {
 
 namespace {
+
+// Never quotes the update itself: raw updates can carry sensitive locators.
+auto describe(const std::exception &error) -> std::string {
+  if (const auto *json_error =
+          dynamic_cast<const nlohmann::json::exception *>(&error))
+    return common::JsonUtils::describe_error(*json_error);
+  return obcx::bot::redact_bot_diagnostic(error.what());
+}
 
 struct FormattedTelegramText {
   std::string text;
@@ -76,10 +85,8 @@ auto ProtocolAdapter::parse_event(std::string_view json_str)
     OBCX_DEBUG("No update_id field in JSON");
 
     return std::nullopt;
-  } catch (const std::exception &) {
-    // Parser diagnostics may quote the input. Neither raw updates nor native
-    // exception text belong in logs: either can carry sensitive locators.
-    OBCX_ERROR("Failed to parse Telegram update");
+  } catch (const std::exception &error) {
+    OBCX_WARN("Telegram update ignored: {}", describe(error));
     return std::nullopt;
   }
 }
@@ -340,10 +347,17 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
 
     event.font = 0; // Not applicable for Telegram
 
-    OBCX_TRACE("Successfully parsed event");
+    // Ordinary supergroup reply chains also carry message_thread_id.
+    std::string topic_id = "none";
+    if (message.value("is_topic_message", false) &&
+        message.contains("message_thread_id")) {
+      topic_id = std::to_string(message["message_thread_id"].get<int64_t>());
+    }
+    OBCX_TRACE("Successfully parsed event: group_id={} topic_id={}",
+               event.group_id.value_or("none"), topic_id);
     return event;
-  } catch (const std::exception &) {
-    OBCX_ERROR("Failed to parse Telegram message");
+  } catch (const std::exception &error) {
+    OBCX_WARN("Telegram message ignored: {}", describe(error));
     return std::nullopt;
   }
 }
@@ -429,8 +443,8 @@ auto ProtocolAdapter::parse_callback_query_event(
       OBCX_TRACE("Successfully parsed callback query event");
       return event;
     }
-  } catch (const std::exception &) {
-    OBCX_ERROR("Failed to parse Telegram callback query");
+  } catch (const std::exception &error) {
+    OBCX_WARN("Telegram button press ignored: {}", describe(error));
   }
 
   return std::nullopt;

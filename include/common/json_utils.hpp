@@ -217,6 +217,19 @@ auto pretty_print(const json &j, int indent = 2) -> std::string;
  */
 auto parse(const std::string &str) -> std::optional<json>;
 
+/// Describes a JSON error without quoting the parsed input, which may hold
+/// chat content or credentials.
+[[nodiscard]] inline auto describe_error(const json::exception &error)
+    -> std::string {
+  if (const auto *parse = dynamic_cast<const json::parse_error *>(&error))
+    return "malformed JSON at byte " + std::to_string(parse->byte);
+  std::string_view text = error.what();
+  if (const auto end = text.find("] ");
+      text.starts_with("[json.exception.") && end != std::string_view::npos)
+    text.remove_prefix(end + 2);
+  return std::string{text};
+}
+
 /**
  * \~chinese
  * @brief 检查JSON路径是否存在

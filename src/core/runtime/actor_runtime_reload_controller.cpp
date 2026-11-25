@@ -407,10 +407,9 @@ auto ActorRuntimeReloadController::start_reload(
           try {
             std::rethrow_exception(exception);
           } catch (const std::exception &error) {
-            OBCX_ERROR("Actor runtime reload worker failed: {}", error.what());
+            OBCX_ERROR("Actor reload crashed: {}", error.what());
           } catch (...) {
-            OBCX_ERROR("Actor runtime reload worker failed with an unknown "
-                       "exception");
+            OBCX_ERROR("Actor reload crashed");
           }
         }
         // Releasing the final controller owner on its own reload worker would
@@ -436,25 +435,23 @@ auto ActorRuntimeReloadController::run_started_reload(
     const auto active_id = active ? active->id() : 0;
     result = failed_reload(RuntimeReloadStatus::Failed, attempt, active_id,
                            active_id, "reload_internal_error",
-                           "actor runtime reload failed unexpectedly");
-    OBCX_ERROR("Actor runtime reload attempt={} internal error: {}", attempt,
-               error.what());
+                           std::string{"unexpected error: "} + error.what());
   } catch (...) {
     const auto active = active_generation();
     const auto active_id = active ? active->id() : 0;
-    result = failed_reload(RuntimeReloadStatus::Failed, attempt, active_id,
-                           active_id, "reload_internal_error",
-                           "actor runtime reload failed unexpectedly");
-    OBCX_ERROR("Actor runtime reload attempt={} unknown internal error",
-               attempt);
+    result =
+        failed_reload(RuntimeReloadStatus::Failed, attempt, active_id,
+                      active_id, "reload_internal_error", "unexpected error");
   }
   record_result(result);
   if (completion) {
     try {
       completion(result);
+    } catch (const std::exception &error) {
+      OBCX_ERROR("Reload result could not be reported to the requester: {}",
+                 error.what());
     } catch (...) {
-      OBCX_ERROR("Actor runtime reload attempt={} completion callback failed",
-                 attempt);
+      OBCX_ERROR("Reload result could not be reported to the requester");
     }
   }
   co_return;
@@ -688,15 +685,13 @@ void ActorRuntimeReloadController::record_result(
     }
 
     OBCX_ERROR("{}", operator_summary);
-    OBCX_ERROR("Actor reload failure detail: previous_generation={} "
-               "active_generation={} code={} changed_domains={} action={} "
-               "prepare_ms={} drain_ms={} total_ms={} reason={}",
+    OBCX_ERROR("Actor reload failed: {}", reason);
+    OBCX_DEBUG("Actor reload failure detail: previous_generation={} "
+               "active_generation={} code={} changed_domains={} "
+               "prepare_ms={} drain_ms={} total_ms={}",
                result.previous_generation_id, result.active_generation_id, code,
                result.changed_domains.empty() ? "none" : result.changed_domains,
-               full_process_restart_required(code)
-                   ? "full process restart required"
-                   : "inspect failure and retry",
-               result.preparation_ms, result.drain_ms, result.total_ms, reason);
+               result.preparation_ms, result.drain_ms, result.total_ms);
   } catch (...) {
     // Metrics and reload state are already committed; logging must never turn
     // a completed transaction into an exception.

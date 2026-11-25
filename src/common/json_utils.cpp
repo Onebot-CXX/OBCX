@@ -27,7 +27,7 @@ auto JsonUtils::pretty_print(const json &j, int indent) -> std::string {
   try {
     return j.dump(indent);
   } catch (const json::exception &e) {
-    OBCX_ERROR("Failed to pretty print JSON: {}", e.what());
+    OBCX_ERROR("JSON could not be printed: {}", describe_error(e));
     return "{}";
   }
 }
@@ -36,7 +36,7 @@ auto JsonUtils::parse(const std::string &str) -> std::optional<json> {
   try {
     return json::parse(str);
   } catch (const json::exception &e) {
-    OBCX_ERROR("Failed to parse JSON: {}", e.what());
+    OBCX_ERROR("JSON could not be parsed: {}", describe_error(e));
     return std::nullopt;
   }
 }

@@ -63,6 +63,18 @@ std::condition_variable g_stop_cv;
 
 constexpr int BOT_SHUTDOWN_TIMEOUT_SECONDS = 5;
 
+void log_actor_failures(std::string_view context,
+                        const obcx::core::OrchestratorResult &result) {
+  const auto &first = result.failures.front();
+  const auto more = result.failures.size() > 1
+                        ? fmt::format("; {} more actor(s) also failed",
+                                      result.failures.size() - 1)
+                        : std::string{};
+  OBCX_ERROR("Actor '{}' failed on {} in pipeline '{}' stage '{}': {} [{}]{}",
+             first.actor, context, first.pipeline, first.stage,
+             first.failure.message, first.failure.code, more);
+}
+
 [[noreturn]] void exit_without_cleanup(int status) {
 #if defined(__APPLE__)
   std::_Exit(status);
@@ -322,14 +334,15 @@ public:
       core::RuntimeGenerationBuilder generation_builder{platform_catalog};
       auto parsed = generation_builder.parse_config(config_path);
       if (!parsed) {
-        OBCX_ERROR("Failed to load configuration from: {}", config_path);
         if (parsed.diagnostic) {
           const auto &diagnostic = *parsed.diagnostic;
           // Report location and classification only. Parser descriptions or raw
           // configuration excerpts can contain credentials.
-          OBCX_ERROR("Config load failed [{}] path={} line={} column={}",
+          OBCX_ERROR("Config could not be loaded: {} at {}:{}:{}",
                      diagnostic.code, diagnostic.path, diagnostic.line,
                      diagnostic.column);
+        } else {
+          OBCX_ERROR("Config {} could not be loaded", config_path);
         }
         return 1;
       }
@@ -342,8 +355,7 @@ public:
           (void)core::BotInstallationAssembler::validate(*plan);
         }
       } catch (const std::exception &error) {
-        OBCX_ERROR("Bot installation recipe validation failed: {}",
-                   error.what());
+        OBCX_ERROR("Bot config is invalid: {}", error.what());
         return 1;
       }
 
@@ -351,8 +363,11 @@ public:
       try {
         process_db_manager = core::DbManager::shared_manager(
             config_snapshot->get_db_instance_configs());
+      } catch (const std::exception &error) {
+        OBCX_ERROR("Database could not be opened: {}", error.what());
+        return 1;
       } catch (...) {
-        OBCX_ERROR("Failed to initialize process-owned database services");
+        OBCX_ERROR("Database could not be opened");
         return 1;
       }
       auto process_bot_installation_directory =
@@ -382,8 +397,8 @@ public:
       if (actor_runtime_build.status ==
           core::RuntimeGenerationBuildStatus::Failed) {
         const auto &failure = *actor_runtime_build.failure;
-        OBCX_ERROR("Actor runtime build failed [{}]: {}", failure.code,
-                   failure.message);
+        OBCX_ERROR("Actors could not be loaded: {} [{}]", failure.message,
+                   failure.code);
         return 1;
       }
       if (validation_only) {
@@ -395,7 +410,7 @@ public:
       auto actor_runtime = std::move(actor_runtime_build.generation);
 
       if (bot_configs.empty()) {
-        OBCX_ERROR("No bot configurations found");
+        OBCX_ERROR("Config defines no bots");
         return 1;
       }
 
@@ -491,14 +506,12 @@ public:
             }
           }
           if (bot_shutdown_timed_out) {
-            OBCX_ERROR(
-                "Bot shutdown timed out; bot instances must remain alive "
-                "until their threads finish");
             if (!use_tui) {
+              OBCX_ERROR("Bot shutdown timed out; exiting without cleanup");
               exit_without_cleanup(EXIT_FAILURE);
             }
-            OBCX_ERROR(
-                "Waiting for remaining bot threads without closing the TUI");
+            OBCX_ERROR("Bot shutdown timed out; still waiting with the TUI "
+                       "open");
           }
           for (auto &bot_thread : bot_threads) {
             if (bot_thread.joinable()) {
@@ -509,8 +522,7 @@ public:
           process_blocking_executor.reset();
           OBCX_INFO("OBCX Framework shutdown complete");
         } catch (...) {
-          OBCX_ERROR("Runtime cleanup failed; stopping remaining bot threads "
-                     "before destroying their dependencies");
+          OBCX_ERROR("Shutdown cleanup failed; stopping remaining bots");
           if (!use_tui) {
             exit_without_cleanup(EXIT_FAILURE);
           }
@@ -554,21 +566,15 @@ public:
                         platform_catalog->ingress_platform(
                             operation.installation.surface),
                         operation));
-                if (!result.ok()) {
-                  const auto &first = result.failures.front();
-                  OBCX_ERROR(
-                      "Actor runtime message-sent observation failed bot={} "
-                      "action={} failures={} pipeline={} stage={} actor={} "
-                      "code={} retryable={} message={}",
-                      operation.installation.installation_id,
-                      operation.action.value(), result.failures.size(),
-                      first.pipeline, first.stage, first.actor,
-                      first.failure.code, first.failure.retryable,
-                      first.failure.message);
-                }
+                if (!result.ok())
+                  log_actor_failures(
+                      fmt::format("{} result from {}", operation.action.value(),
+                                  operation.installation.installation_id),
+                      result);
               } catch (const std::exception &error) {
-                OBCX_ERROR("Actor runtime failed to process successful send: "
-                           "{}",
+                OBCX_ERROR("{} result from {} could not reach actors: {}",
+                           operation.action.value(),
+                           operation.installation.installation_id,
                            error.what());
               }
             });
@@ -592,13 +598,10 @@ public:
                                 .installation.surface),
                         confirmation));
                 if (!result.ok())
-                  OBCX_ERROR("Actor runtime confirmation observation failed "
-                             "attempt={} failures={}",
-                             confirmation.attempt_id, result.failures.size());
+                  log_actor_failures("send confirmation", result);
               } catch (const std::exception &error) {
-                OBCX_ERROR(
-                    "Actor runtime failed to observe send confirmation: {}",
-                    error.what());
+                OBCX_ERROR("Send confirmation could not reach actors: {}",
+                           error.what());
               }
             });
       }
@@ -655,27 +658,20 @@ public:
                                                  .time_since_epoch())
                                              .count()}}};
                 });
-            auto process_actor_event =
-                [reload_controller, bot_platform, bot_instance](
-                    std::string ingress_type, core::MessageEnvelope envelope)
+            auto process_actor_event = [reload_controller, bot_instance](
+                                           std::string ingress_type,
+                                           core::MessageEnvelope envelope)
                 -> boost::asio::awaitable<void> {
               try {
                 const auto result =
                     co_await reload_controller->process(std::move(envelope));
-                if (!result.ok()) {
-                  const auto &first = result.failures.front();
-                  OBCX_ERROR(
-                      "Actor runtime event ingress failed event_type={} "
-                      "platform={} bot={} failures={} pipeline={} stage={} "
-                      "actor={} code={} retryable={} message={}",
-                      ingress_type, bot_platform, bot_instance,
-                      result.failures.size(), first.pipeline, first.stage,
-                      first.actor, first.failure.code, first.failure.retryable,
-                      first.failure.message);
-                }
+                if (!result.ok())
+                  log_actor_failures(fmt::format("{} event from {}",
+                                                 ingress_type, bot_instance),
+                                     result);
               } catch (const std::exception &error) {
-                OBCX_ERROR("Actor runtime failed to process {} event: {}",
-                           ingress_type, error.what());
+                OBCX_ERROR("{} event from {} could not reach actors: {}",
+                           ingress_type, bot_instance, error.what());
               }
               co_return;
             };
@@ -724,29 +720,28 @@ public:
           bots.push_back(std::move(installation));
           auto thread_completion = std::make_shared<std::promise<void>>();
           bot_thread_completions.push_back(thread_completion->get_future());
-          bot_threads.emplace_back([installation_ptr,
-                                    thread_completion]() -> void {
-            try {
-              installation_ptr->run();
-            } catch (const std::exception &error) {
-              OBCX_ERROR("Bot installation runtime error: {}", error.what());
-            } catch (...) {
-              OBCX_ERROR(
-                  "Bot installation runtime failed with an unknown exception");
-            }
-            thread_completion->set_value();
-          });
+          bot_threads.emplace_back(
+              [installation_ptr, thread_completion, bot_instance]() -> void {
+                try {
+                  installation_ptr->run();
+                } catch (const std::exception &error) {
+                  OBCX_ERROR("Bot {} stopped with an error: {}", bot_instance,
+                             error.what());
+                } catch (...) {
+                  OBCX_ERROR("Bot {} stopped with an error", bot_instance);
+                }
+                thread_completion->set_value();
+              });
         } catch (const std::exception &error) {
           process_bot_installation_directory->unregister_installation(
               bot_instance);
-          OBCX_ERROR("Failed to start bot installation {}: {}", bot_instance,
-                     error.what());
+          OBCX_ERROR("Bot {} could not start: {}", bot_instance, error.what());
         }
       }
 
       process_bot_operation_dispatcher->seal_registrations();
       if (bots.empty()) {
-        OBCX_ERROR("No bot components started successfully");
+        OBCX_ERROR("No bot could start");
         return 1;
       }
 

@@ -269,9 +269,8 @@ auto ConfigLoader::load_config(const std::string &config_path) -> bool {
   auto result = build_snapshot(config_path, catalog_);
   if (!result) {
     const auto &diagnostic = *result.diagnostic;
-    OBCX_ERROR("Config load failed [{}] path={} line={} column={}",
-               diagnostic.code, diagnostic.path, diagnostic.line,
-               diagnostic.column);
+    OBCX_ERROR("Config could not be loaded: {} at {}:{}:{}", diagnostic.code,
+               diagnostic.path, diagnostic.line, diagnostic.column);
     return false;
   }
   publish_snapshot(std::move(result.snapshot));

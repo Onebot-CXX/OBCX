@@ -23,9 +23,22 @@ using Signal = boost::asio::cancellation_signal;
 using ActorEventSourceResolver =
     std::function<std::shared_ptr<StandardEventCapabilityV1>()>;
 
-void delivery_failure() noexcept {
+void delivery_failure(
+    std::exception_ptr error = std::current_exception()) noexcept {
   try {
-    OBCX_ERROR("Standard actor event delivery failed");
+    std::string reason;
+    if (error) {
+      try {
+        std::rethrow_exception(error);
+      } catch (const std::exception &e) {
+        reason = e.what();
+      } catch (...) {
+      }
+    }
+    if (reason.empty())
+      OBCX_ERROR("QQ event could not be delivered to an actor");
+    else
+      OBCX_ERROR("QQ event could not be delivered to an actor: {}", reason);
   } catch (...) {
   }
 }
@@ -154,7 +167,7 @@ void launch_actor_event(const std::shared_ptr<ActorEventJob> &job) noexcept {
           // code.
           job->signal->slot().clear();
           if (error)
-            delivery_failure();
+            delivery_failure(error);
         },
         job->signal->slot());
   } catch (...) {
@@ -220,7 +233,7 @@ void start_actor_events(const std::shared_ptr<ActorEventState> &state,
     auto source = state->resolve_source();
     if (!source) {
       state->control->stop(false);
-      OBCX_ERROR("Standard actor event source unavailable");
+      OBCX_ERROR("Actors will not receive QQ events: event source unavailable");
       return;
     }
     auto native = source->subscribe_scoped(

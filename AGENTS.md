@@ -18,6 +18,23 @@
 - When system load is low, use all available CPU cores to reduce build and test
   time.
 
+## Actor Hot Reload
+
+- After rebuilding an actor for a running OBCX instance started with
+  `--enable-pipe`, use its control FIFO rather than restarting the service.
+  Run `pgrep -a -x obcx` and identify the instance by its config path. With
+  `pid` set to that process ID, send the command to its **read** pipe:
+
+  ```sh
+  pipe="/tmp/obcx-read-pipe-${pid:?set pid to the target OBCX process ID}"
+  test -p "$pipe" && printf 'reload\n' > "$pipe"
+  ```
+
+- Check the instance log for `ACTOR RELOAD SUCCEEDED` or `ACTOR RELOAD FAILED`
+  after the request. Writing to the FIFO is not confirmation. On failure (for
+  example, `reload_drain_timeout`), the previous generation remains active;
+  report the failure rather than forcing a restart.
+
 ## Commit Checks
 
 - Before every commit, run `treefmt` from the repository root. This formats

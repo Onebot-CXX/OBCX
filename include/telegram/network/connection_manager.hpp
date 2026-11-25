@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/failure_streak.hpp"
 #include "common/message_type.hpp"
 #include "core/bot/self_identity_cache.hpp"
 #include "network/connection_config.hpp"
@@ -183,6 +184,7 @@ private:
 
   // 更新偏移量
   std::int64_t update_offset_{0};
+  common::FailureStreak poll_failures_; // event_mutex_-owned
 };
 
 } // namespace obcx::network

@@ -285,7 +285,7 @@ void ControlFifo::run() {
   const auto write_frame = [&](std::string_view body) {
     const auto frame = fmt::format("status {}\n{}", body.size(), body);
     if (!reply_fits(reply_.primary, reply_.hold, frame.size())) {
-      OBCX_WARN("Control reply dropped");
+      OBCX_WARN("Control reply dropped: no room in reply pipe");
       return;
     }
     std::size_t written = 0;
@@ -296,11 +296,11 @@ void ControlFifo::run() {
         if (errno == EINTR) {
           continue;
         }
-        OBCX_WARN("Control reply dropped");
+        OBCX_WARN("Control reply dropped: {}", std::strerror(errno));
         return;
       }
       if (count == 0) {
-        OBCX_WARN("Control reply dropped");
+        OBCX_WARN("Control reply dropped: reply pipe accepted no data");
         return;
       }
       written += static_cast<std::size_t>(count);
@@ -402,7 +402,7 @@ void ControlFifo::run() {
       if (errno == EINTR) {
         continue;
       }
-      OBCX_WARN("Control pipe polling failed");
+      OBCX_WARN("Control pipe stopped: {}", std::strerror(errno));
       break;
     }
     if (ready == 0) {
@@ -412,7 +412,7 @@ void ControlFifo::run() {
       break;
     }
     if ((waits[0].revents & (POLLERR | POLLNVAL)) != 0) {
-      OBCX_WARN("Control request pipe became unavailable");
+      OBCX_WARN("Control pipe stopped: request pipe was closed or removed");
       break;
     }
     if ((waits[0].revents & POLLIN) == 0) {
@@ -423,7 +423,7 @@ void ControlFifo::run() {
       if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
         continue;
       }
-      OBCX_WARN("Control request pipe read failed");
+      OBCX_WARN("Control pipe stopped: {}", std::strerror(errno));
       break;
     }
     if (count == 0) {

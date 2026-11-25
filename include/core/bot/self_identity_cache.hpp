@@ -1,6 +1,7 @@
 #pragma once
 
 // Process-only lifecycle/cache implementation. Actors use GetSelfRequest.
+#include "common/failure_streak.hpp"
 #include "core/bot/self_info.hpp"
 #include <atomic>
 #include <boost/asio/any_io_executor.hpp>
@@ -97,6 +98,7 @@ private:
   static auto run(std::shared_ptr<SelfIdentityCache>, SelfIdentityOrigin)
       -> boost::asio::awaitable<void>;
   void schedule();
+  void refresh_failed(std::string_view reason);
   bot::BotInstallationRef installation_;
   std::chrono::milliseconds interval_;
   boost::asio::strand<boost::asio::any_io_executor> strand_;
@@ -114,6 +116,7 @@ private:
   // Scheduling fields are strand-owned; epoch also changes at ingress fences.
   bool inflight_{};
   bool refresh_pending_{};
+  common::FailureStreak refresh_failures_;
   std::atomic_uint64_t epoch_{};
   std::atomic_uint64_t connection_sequence_{};
   std::uint64_t inflight_epoch_{};
