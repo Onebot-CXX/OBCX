@@ -1,4 +1,5 @@
 #include "telegram/bot/event_ingress.hpp"
+#include "telegram/bot/actions.hpp"
 #include "telegram/bot/transport.hpp"
 
 namespace obcx::core {
@@ -8,7 +9,7 @@ TelegramEventIngressComponent::TelegramEventIngressComponent(
     : events_(std::make_shared<BotEventCapability>(
           std::move(executor),
           BotEventContext{.installation_id = std::move(installation_id),
-                          .surface = obcx::bot::SurfaceId{"telegram.bot_api"},
+                          .surface = obcx::telegram::bot::surface,
                           .platform = "telegram"})) {}
 
 auto TelegramEventIngressComponent::descriptor() const -> ComponentDescriptor {

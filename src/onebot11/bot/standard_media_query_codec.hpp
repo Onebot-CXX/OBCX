@@ -9,12 +9,10 @@ namespace obcx::onebot11::bot::standard::detail {
 // physical CallLimits; locators never authorize acquisition.
 auto encode_get_image(const GetImageParameters &,
                       const obcx::bot::BotInstallationRef &expected,
-                      const QueryNativeCodec &, const ValueLimits &)
-    -> QueryJson;
+                      const ValueLimits &) -> QueryJson;
 auto encode_get_record(const GetRecordParameters &,
                        const obcx::bot::BotInstallationRef &expected,
-                       const QueryNativeCodec &, const ValueLimits &)
-    -> QueryJson;
+                       const ValueLimits &) -> QueryJson;
 auto decode_get_image_data(const QueryJson &, const ValueLimits &)
     -> ImageFileData;
 auto decode_get_record_data(const QueryJson &, RecordFormat requested,

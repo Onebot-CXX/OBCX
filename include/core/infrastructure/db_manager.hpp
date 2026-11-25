@@ -16,7 +16,9 @@
 
 namespace obcx::core {
 
-using DbValue = std::variant<std::nullptr_t, std::int64_t, double, std::string>;
+using DbBlob = std::vector<std::uint8_t>;
+using DbValue =
+    std::variant<std::nullptr_t, std::int64_t, double, std::string, DbBlob>;
 using DbParams = std::vector<DbValue>;
 using DbRow = std::unordered_map<std::string, DbValue>;
 

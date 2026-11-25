@@ -7,38 +7,46 @@ OneBot/Telegram extensions supplied by the matching installed SDK/core.
 ## Requirements
 
 ### Requirement: Bot references are scoped to an implemented installation
-The contract SHALL identify configured bots by exact BotInstallationRef and
-registered surface, currently telegram.bot_api or onebot11.qq, never an alias
-to qq.official. ConversationRef SHALL contain installation and one opaque
-canonical ConversationId encoding complete kind/sub-conversation scope. UserRef
-SHALL contain installation and UserId; MessageRef SHALL contain ConversationRef
-and a separate MessageId. Ordinary callers MUST NOT assemble native topic/thread
-routes or parse opaque components. The codec SHALL bound and validate canonical,
-versioned, unambiguous scope.
+The contract SHALL identify configured bots by `BotInstallationRef{platform, installation_id}` using the closed `Platform` enum (`OneBot11`, `Telegram`) and the matching registered surface (`onebot11.qq` or `telegram.bot_api`), never an alias to `qq.official`. `ConversationId`, `UserId`, `MessageId`, `MediaId`, `MediaIdentityId`, and `MediaGroupId` SHALL be closed `std::variant` value types holding explicit `OneBot*` and `Telegram*` structs rather than hex-encoded `OpaqueId` strings or a `NativeReferenceCodec`. Scoped references (`ConversationRef`, `UserRef`, `MessageRef`, `MediaRef`) SHALL validate that their ID alternative matches `installation.platform`. `ConversationRef` SHALL carry complete kind/sub-conversation scope; `MessageRef` SHALL carry that reference and a separate `MessageId`. Ordinary callers MUST NOT assemble native topic/thread routes. Serialization SHALL bound and validate canonical, versioned, unambiguous scope.
 
 #### Scenario: Equal ids belong to different installations
 - **WHEN** two installations report equal native conversation, user or message IDs
 - **THEN** their full scoped references identify different resources
 
 #### Scenario: Group and private IDs have equal text
-- **WHEN** a group and private user share native ID text
-- **THEN** their ConversationIds remain distinct and cannot substitute for each other
+- **WHEN** a OneBot11 group and private user share the same positive 64-bit integer ID
+- **THEN** their `OneBotConversationId` values differ by `Kind::Group` versus `Kind::Private` and cannot substitute for each other
 
 #### Scenario: Telegram delete is represented
 - **WHEN** Telegram message 42 in a particular chat/topic is deleted
-- **THEN** the request supplies its full ConversationRef and separate MessageId without actor-side topic arguments or string splitting
+- **THEN** the request supplies its full `ConversationRef` holding `TelegramConversationId` and a separate `TelegramMessageId{42}` without actor-side topic arguments or string splitting
 
 #### Scenario: Current QQ adapter is referenced
 - **WHEN** the implemented QQ-compatible adapter is targeted
-- **THEN** the surface is exactly onebot11.qq and implies no official QQ support
+- **THEN** the surface is `onebot11.qq`, `installation.platform` is `Platform::OneBot11`, all contained IDs use `OneBot*` alternatives, and no official QQ support is implied
 
 #### Scenario: Two topics share one native chat
-- **WHEN** different Telegram topics are observed
-- **THEN** their complete references retain their destinations without exposing an ordinary thread field
+- **WHEN** different Telegram topics are observed in the same supergroup
+- **THEN** their `TelegramConversationId` values preserve `Kind::Topic`, `chat_id`, and distinct `topic_id` fields without requiring string parsing
 
 #### Scenario: Address components include delimiter-like data
-- **WHEN** native components contain codec delimiter-like characters
-- **THEN** validated encoding remains unambiguous and collision-free
+- **WHEN** structured fields such as `installation_id`, `forward_token`, or media `locator` contain delimiter-like characters
+- **THEN** typed struct storage and binary serialization remain unambiguous and collision-free
+
+#### Scenario: Installation platform disagrees with ID variant
+- **WHEN** a `ConversationRef`, `UserRef`, `MessageRef`, or `MediaRef` pairs `Platform::OneBot11` with a `Telegram*` ID (or vice versa)
+- **THEN** validation rejects the reference before provider I/O
+
+### Requirement: Media identifiers are strongly typed per platform
+`OneBotMediaId` SHALL be a closed variant of four explicit types: `OneBotReceivedReceiptId` (raw 16-byte store UUID, 64-bit sequence, 16-byte nonce UUID, and receipt kind), `OneBotAttachmentMediaId` (ordinary message attachment), `OneBotForwardMediaId` (forwarded node attachment), and `OneBotCatalogFaceMediaId` (catalog face). `TelegramMediaId` SHALL hold an explicit media kind enum, `file_id`, and optional `sticker_emoji` restricted to sticker kinds.
+
+#### Scenario: OneBot11 received receipt avoids string parsing
+- **WHEN** an inbound OneBot11 media receipt is minted, compared, or serialized to binary storage
+- **THEN** it uses the structured `OneBotReceivedReceiptId` binary fields directly without colon-delimited UUID strings or hex `obcx1:` wrappers
+
+#### Scenario: Non-sticker Telegram media supplies a sticker emoji
+- **WHEN** a `TelegramMediaId` with `Kind::Photo` carries a non-null `sticker_emoji`
+- **THEN** validation rejects the media identifier
 
 ### Requirement: The first operation set is closed to current QQ and Telegram calls
 The common production contract SHALL admit registered message.send,
@@ -114,7 +122,7 @@ receipts, not complete success or an evidence-free error.
 
 #### Scenario: Telegram group send succeeds
 - **WHEN** Telegram returns a valid group result
-- **THEN** its exact installation, opaque conversation and MessageId are retained
+- **THEN** its exact installation, typed conversation ID and MessageId are retained
 
 #### Scenario: Telegram private send succeeds
 - **WHEN** Telegram returns a valid private result

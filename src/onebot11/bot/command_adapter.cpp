@@ -3,6 +3,7 @@
 #include "core/bot/gateway_codec.hpp"
 #include "core/command/command_detection.hpp"
 #include "core/command/command_source_projector.hpp"
+#include "native_refs.hpp"
 #include "onebot11/adapter/native_fields.hpp"
 #include "onebot11/bot/platform_adapter.hpp"
 #include <algorithm>
@@ -47,8 +48,7 @@ public:
       const obcx::bot::BotInstallationRef &installation,
       std::string_view sender) const -> bool override {
     try {
-      QqPlatformAdapter binding;
-      binding.codec().validate(installation);
+      detail::validate_onebot(installation);
       if (sender.empty() || sender.size() > 20)
         return false;
       // Match the live native sender grammar, including zero/negative IDs
@@ -101,8 +101,8 @@ public:
           event.raw.at("message_id") != message_id)
         throw std::invalid_argument("command archive identity mismatch");
       QqPlatformAdapter binding;
-      binding.codec().validate(installation);
-      bot_model::binding::validate_native_event(binding.codec(), source);
+      detail::validate_onebot(installation);
+      source.validate();
       if (event.payload.contains("topic_id") ||
           event.raw.contains("message_thread_id"))
         throw std::invalid_argument("QQ command cannot have a topic");
@@ -138,7 +138,7 @@ public:
            kind == "group" ? group : sender, std::nullopt});
       const bot_model::MessageRef expected{
           conversation,
-          binding.codec().make<bot_model::MessageId>("message", {message_id})};
+          bot_model::OneBotMessageId{detail::parse_native_id(message_id)}};
       if (source.message != expected)
         throw std::invalid_argument("QQ typed command source mismatch");
       const bool anonymous = event.raw.contains("anonymous") &&
@@ -146,9 +146,8 @@ public:
       std::optional<bot_model::UserRef> expected_user;
       if (!anonymous) {
         try {
-          expected_user = bot_model::UserRef{
-              installation,
-              binding.codec().make<bot_model::UserId>("user", {sender})};
+          expected_user =
+              bot_model::UserRef{installation, detail::parse_user_id(sender)};
         } catch (const std::invalid_argument &) {
           // The live binding also retains unknown/non-user sender evidence.
         }
@@ -209,8 +208,8 @@ public:
     const auto group = string_field("group_id");
     const auto kind = string_field("message_type");
     const obcx::bot::BotInstallationRef installation{
-        .installation_id = event.source_bot,
-        .surface = obcx::bot::SurfaceId{"onebot11.qq"}};
+        .platform = obcx::bot::Platform::OneBot11,
+        .installation_id = event.source_bot};
     try {
       if (!((kind == "private" && !sender.empty() && group.empty() &&
              event.conversation_id == "private:" + sender) ||

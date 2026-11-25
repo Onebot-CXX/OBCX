@@ -11,8 +11,7 @@ struct SendStickerRequest {
   void validate() const {
     target.validate();
     sticker.validate();
-    if (target.installation.surface !=
-            obcx::bot::SurfaceId{"telegram.bot_api"} ||
+    if (target.installation.platform != obcx::bot::Platform::Telegram ||
         sticker.installation != target.installation || !maximum_bytes ||
         maximum_bytes > obcx::bot::detail::bot_maximum_bytes)
       throw std::invalid_argument("invalid sticker scope or budget");
@@ -37,6 +36,9 @@ struct EditTextRequest {
   obcx::bot::RichText text;
   void validate() const {
     message.validate();
+    if (message.conversation.installation.platform !=
+        obcx::bot::Platform::Telegram)
+      throw std::invalid_argument("invalid Telegram edit scope");
     obcx::bot::validate_rich_text(text, message.conversation.installation);
   }
 };
@@ -59,8 +61,8 @@ struct EditFormattedTextRequest {
   FormattedText text;
   void validate() const {
     message.validate();
-    if (message.conversation.installation.surface !=
-            obcx::bot::SurfaceId{"telegram.bot_api"} ||
+    if (message.conversation.installation.platform !=
+            obcx::bot::Platform::Telegram ||
         text.empty() || text.size() > obcx::bot::detail::bot_maximum_items)
       throw std::invalid_argument("invalid Telegram formatted edit");
     for (const auto &part : text)
@@ -87,6 +89,8 @@ struct CreateTopicRequest {
   std::string name;
   void validate() const {
     parent.validate();
+    if (parent.installation.platform != obcx::bot::Platform::Telegram)
+      throw std::invalid_argument("invalid Telegram topic parent scope");
     obcx::bot::detail::validate_identifier(name, "topic name", 128);
   }
 };
@@ -111,7 +115,7 @@ struct OperationTraits<telegram::bot::SendStickerRequest>
     : OperationContract<telegram::bot::SendStickerRequest, SendOutcome, true> {
   inline static constexpr bool requires_outcome_client = true;
   static bool supports_surface(const SurfaceId &s) {
-    return s == SurfaceId{"telegram.bot_api"};
+    return s == surface_for_platform(Platform::Telegram);
   }
   static const BotInstallationRef &installation(const request_type &r) {
     return r.target.installation;
@@ -138,7 +142,7 @@ struct OperationTraits<telegram::bot::EditFormattedTextRequest>
     : OperationContract<telegram::bot::EditFormattedTextRequest,
                         telegram::bot::EditTextReceipt, true> {
   static bool supports_surface(const SurfaceId &s) {
-    return s == SurfaceId{"telegram.bot_api"};
+    return s == surface_for_platform(Platform::Telegram);
   }
   static const BotInstallationRef &installation(const request_type &r) {
     return r.message.conversation.installation;
@@ -158,7 +162,7 @@ struct OperationTraits<telegram::bot::EditTextRequest>
     : OperationContract<telegram::bot::EditTextRequest,
                         telegram::bot::EditTextReceipt, true> {
   static bool supports_surface(const SurfaceId &s) {
-    return s == SurfaceId{"telegram.bot_api"};
+    return s == surface_for_platform(Platform::Telegram);
   }
   static const BotInstallationRef &installation(const request_type &r) {
     return r.message.conversation.installation;
@@ -174,7 +178,7 @@ struct OperationTraits<telegram::bot::CreateTopicRequest>
     : OperationContract<telegram::bot::CreateTopicRequest,
                         telegram::bot::TopicReceipt, true> {
   static bool supports_surface(const SurfaceId &s) {
-    return s == SurfaceId{"telegram.bot_api"};
+    return s == surface_for_platform(Platform::Telegram);
   }
   static const BotInstallationRef &installation(const request_type &r) {
     return r.parent.installation;

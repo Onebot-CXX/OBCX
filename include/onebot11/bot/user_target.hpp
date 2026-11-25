@@ -27,14 +27,6 @@ inline void validate_user_target(const UserTarget &target) {
   std::visit([](const auto &value) { value.validate(); }, target);
   detail::require_onebot(user_target_installation(target), "QQ user query");
 }
-// A current scoped identity observation for actor-owned display/cache policy.
-// No old IDs, native event JSON, URLs or reference-construction API are
-// accepted.
-struct UserIdentityView {
-  UserRef subject;
-  std::int64_t user_id;
-};
-auto user_identity_view(const UserRef &) -> UserIdentityView;
 auto user_target_matches(const UserTarget &, const UserRef &) -> bool;
 } // namespace obcx::onebot11::bot
 

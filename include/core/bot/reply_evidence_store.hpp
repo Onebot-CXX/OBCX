@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/bot/native_reference_codec.hpp"
+#include "core/bot/reply_evidence.hpp"
 
 #include <deque>
 #include <mutex>

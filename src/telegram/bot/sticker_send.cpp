@@ -15,6 +15,7 @@ void validate_sticker_outcome(const SendStickerRequest &request,
   d::detail::validate_single_message_outcome(request.target, outcome);
 }
 namespace {
+using MediaKind = d::TelegramMediaId::Kind;
 struct State {
   explicit State(const d::ConversationRef &target)
       : evidence(target, d::SendOutcomeEnvelope::for_reply(
@@ -31,19 +32,17 @@ asio::awaitable<void> execute_sticker(
     core::ConfirmedAuthorEvidenceCollector *authors) {
   try {
     r.validate();
-    reference_codec().validate(r.target);
-    reference_codec().validate(r.sticker);
-    if (r.reply_to)
-      reference_codec().validate(*r.reply_to);
-    const auto native = reference_codec().unpack(r.sticker.id);
-    if (!native.kind.starts_with("sticker-"))
+    const auto &native = std::get<d::TelegramMediaId>(r.sticker.id);
+    if (native.kind != MediaKind::StickerStatic &&
+        native.kind != MediaKind::StickerWebm &&
+        native.kind != MediaKind::StickerTgs)
       throw std::invalid_argument("not a sticker reference");
     const auto check = [&] {
       if (std::chrono::steady_clock::now() >= deadline)
         throw std::runtime_error("sticker deadline elapsed");
     };
     check();
-    d::Json inspect{{"method", "getFile"}, {"file_id", native.components[0]}};
+    d::Json inspect{{"method", "getFile"}, {"file_id", native.file_id}};
     auto file = parse_telegram_operation_response(
         co_await transport.send_action(inspect.dump(), 0), false);
     if (!file.ok()) {
@@ -53,23 +52,22 @@ asio::awaitable<void> execute_sticker(
     const auto bytes = d::detail::bounded_unsigned(
         file.value->at("file_size"), d::detail::bot_maximum_bytes);
     const std::size_t native_bound =
-        native.kind == "sticker-static" ? 512U * 1024U
-        : native.kind == "sticker-webm" ? 256U * 1024U
-                                        : 64U * 1024U;
-    if (file.value->at("file_id") != native.components[0] || bytes == 0 ||
+        native.kind == MediaKind::StickerStatic ? 512U * 1024U
+        : native.kind == MediaKind::StickerWebm ? 256U * 1024U
+                                                : 64U * 1024U;
+    if (file.value->at("file_id") != native.file_id || bytes == 0 ||
         bytes > std::min(r.maximum_bytes, native_bound))
       throw std::invalid_argument("invalid or oversized sticker");
     check();
-    const auto target = reference_codec().unpack(r.target.id);
+    const auto &target = std::get<d::TelegramConversationId>(r.target.id);
     d::Json params{{"method", "sendSticker"},
-                   {"chat_id", target.components[0]},
-                   {"sticker", native.components[0]}};
-    if (target.kind == "topic")
-      params["message_thread_id"] = std::stoll(target.components[1]);
+                   {"chat_id", std::to_string(target.chat_id)},
+                   {"sticker", native.file_id}};
+    if (target.topic_id)
+      params["message_thread_id"] = *target.topic_id;
     if (r.reply_to)
       params["reply_parameters"] = {
-          {"message_id",
-           std::stoll(reference_codec().unpack(r.reply_to->id).components[0])}};
+          {"message_id", std::get<d::TelegramMessageId>(r.reply_to->id).id}};
     const std::vector<std::pair<std::string, core::TelegramMediaUpload>>
         no_files;
     state.in_flight = true;
@@ -90,7 +88,7 @@ asio::awaitable<void> execute_sticker(
     } else if (value.is_object())
       candidates.push_back(&value);
     bool complete = value.is_object();
-    std::set<std::string> seen;
+    std::set<d::TelegramMessageId> seen;
     for (const auto *candidate : candidates) {
       try {
         auto ref = native_message_reference(r.target.installation, *candidate);
@@ -103,13 +101,12 @@ asio::awaitable<void> execute_sticker(
             return;
           try {
             authors->native_author(
-                ref, native_sender(r.target.installation, *candidate),
-                reference_codec());
+                ref, native_sender(r.target.installation, *candidate));
           } catch (...) {
             // Author failure cannot erase the physical checkpoint below.
           }
         };
-        if (!seen.insert(ref.id.serialized()).second) {
+        if (!seen.insert(std::get<d::TelegramMessageId>(ref.id)).second) {
           collect_author();
           complete = false;
           continue;
@@ -131,8 +128,8 @@ asio::awaitable<void> execute_sticker(
         if (!candidate->contains("sticker"))
           complete = false;
         if (!detail.reusable_media.empty() &&
-            reference_codec().unpack(detail.reusable_media[0].media.id).kind !=
-                native.kind)
+            std::get<d::TelegramMediaId>(detail.reusable_media[0].media.id)
+                    .kind != native.kind)
           complete = false;
         state.evidence.details(detail);
       } catch (const d::detail::BotBudgetExceeded &) {

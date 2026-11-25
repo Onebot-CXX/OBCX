@@ -1,4 +1,4 @@
-#include "onebot11/bot/platform_adapter.hpp"
+#include "native_refs.hpp"
 #include "onebot11/bot/presentation_observation.hpp"
 
 namespace obcx::onebot11::bot {
@@ -6,7 +6,8 @@ namespace {
 namespace d = obcx::bot;
 void validate_source(const d::MessageReceived &message) {
   message.validate();
-  if (message.message.conversation.installation.surface != surface)
+  if (message.message.conversation.installation.platform !=
+      obcx::bot::Platform::OneBot11)
     throw std::invalid_argument("QQ observation source mismatch");
 }
 auto face(const d::ReceivedFace &value) -> FaceView {
@@ -44,7 +45,8 @@ void InlineNodeObservation::validate() const {
 }
 void PresentationObservation::validate() const {
   source.validate();
-  if (source.conversation.installation.surface != surface ||
+  if (source.conversation.installation.platform !=
+          obcx::bot::Platform::OneBot11 ||
       normalized_block_index >= d::detail::bot_maximum_items)
     throw std::invalid_argument("invalid QQ presentation observation");
   std::visit([](const auto &v) { v.validate(); }, value);
@@ -105,12 +107,11 @@ auto special_content(const d::MessageReceived &message)
 }
 auto market_face_view(const d::ReceivedMedia &media)
     -> std::optional<MarketFaceView> {
-  if (media.media.installation.surface != surface)
+  if (media.media.installation.platform != obcx::bot::Platform::OneBot11)
     return std::nullopt;
   media.validate();
-  QqNativeReferenceCodec codec;
-  codec.validate(media.media);
-  if (codec.unpack(media.media.id).kind != "received-mface")
+  const auto *id = detail::media_as<d::OneBotReceivedReceiptId>(media.media);
+  if (!id || id->kind != d::OneBotReceivedReceiptId::Kind::MarketFace)
     return std::nullopt;
   if (media.kind != d::MediaKind::Image)
     throw std::invalid_argument("market face kind mismatch");

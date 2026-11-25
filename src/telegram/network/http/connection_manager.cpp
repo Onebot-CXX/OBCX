@@ -326,8 +326,8 @@ auto TelegramConnectionManager::publish_self(const TelegramReceiveOrigin &work,
       !identity_)
     return {core::SelfObservationStatus::RejectedOrigin, std::nullopt};
   try {
-    obcx::bot::binding::validate_native_self(
-        obcx::telegram::bot::reference_codec(), info);
+    info.validate();
+    obcx::telegram::bot::validate_installation(info.user.installation);
   } catch (...) {
     return {core::SelfObservationStatus::InvalidIdentity, std::nullopt};
   }
@@ -473,10 +473,9 @@ auto detail::TelegramMediaReadAccess::run(
     if (auto failed = stage_failure())
       co_return std::move(*failed);
     request.validate();
-    const auto &codec = obcx::telegram::bot::reference_codec();
-    codec.validate(request.media);
-    const auto parts = codec.unpack(request.media.id);
-    const auto body = json{{"file_id", parts.components[0]}}.dump();
+    obcx::telegram::bot::validate_installation(request.media.installation);
+    const auto &media = std::get<d::TelegramMediaId>(request.media.id);
+    const auto body = json{{"file_id", media.file_id}}.dump();
     const auto metadata_limit = origin->client->response_body_limit();
     std::map<std::string, std::string> headers{
         {"Content-Type", "application/json"}, {"User-Agent", "OBCX/1.0"}};
@@ -529,7 +528,7 @@ auto detail::TelegramMediaReadAccess::run(
       const auto &file = document.at("result");
       const auto &file_id =
           d::detail::require_identifier(file, "file_id", "Telegram file", 1024);
-      if (file_id != parts.components[0])
+      if (file_id != media.file_id)
         throw std::invalid_argument("file identity mismatch");
       if (file.contains("file_size")) {
         metadata.size_bytes =
@@ -541,9 +540,9 @@ auto detail::TelegramMediaReadAccess::run(
       if (file.contains("file_unique_id")) {
         const auto &unique_id = d::detail::require_identifier(
             file, "file_unique_id", "Telegram file", 1024);
-        identity = d::MediaIdentity{
-            request.media.installation,
-            codec.make<d::MediaIdentityId>("file-unique", {unique_id})};
+        d::detail::validate_telegram_file_id(unique_id);
+        identity = d::MediaIdentity{request.media.installation,
+                                    d::TelegramFileUniqueId{unique_id}};
       }
       const auto &file_path = d::detail::require_identifier(
           file, "file_path", "Telegram file", 1024);
@@ -587,22 +586,13 @@ auto detail::TelegramMediaReadAccess::run(
       co_return failure(Code::MalformedResponse,
                         "Telegram media size does not match file metadata");
     metadata.size_bytes = content.body.size();
-    const auto kind = parts.kind == "photo" || parts.kind == "sticker-static"
-                          ? d::MediaKind::Image
-                      : parts.kind == "animation" ||
-                              parts.kind == "sticker-webm" ||
-                              parts.kind == "sticker-tgs"
-                          ? d::MediaKind::Animation
-                      : parts.kind == "video" || parts.kind == "video-note"
-                          ? d::MediaKind::Video
-                      : parts.kind == "audio" ? d::MediaKind::Audio
-                      : parts.kind == "voice" ? d::MediaKind::Voice
-                                              : d::MediaKind::File;
-    if (parts.kind == "sticker-static")
+    const auto kind = obcx::telegram::bot::portable_media_kind(media.kind);
+    using MediaKind = d::TelegramMediaId::Kind;
+    if (media.kind == MediaKind::StickerStatic)
       metadata.mime_type = "image/webp";
-    if (parts.kind == "sticker-webm")
+    if (media.kind == MediaKind::StickerWebm)
       metadata.mime_type = "video/webm";
-    if (parts.kind == "sticker-tgs")
+    if (media.kind == MediaKind::StickerTgs)
       metadata.mime_type = "application/x-tgsticker";
     d::MediaBlob blob{
         {{content.body.begin(), content.body.end()}, metadata}, kind, identity};

@@ -1,4 +1,5 @@
 #include "onebot11/bot/standard_operations.hpp"
+#include "native_refs.hpp"
 #include "standard_event_action_codec.hpp"
 #include "standard_execution_codec.hpp"
 #include "standard_send_codec.hpp"
@@ -66,15 +67,11 @@ private:
 
 struct RequestText {
   std::string_view installation;
-  std::string_view surface;
-  std::string_view user;
   std::optional<std::string_view> correlation;
 };
 
 auto request_text(const SendLikeRequest &request) -> RequestText {
   return {request.parameters.user.installation.installation_id,
-          request.parameters.user.installation.surface.value(),
-          request.parameters.user.id.serialized(),
           request.control.correlation
               ? std::optional<std::string_view>{request.control.correlation
                                                     ->attempt_id}
@@ -124,10 +121,14 @@ void projection(RequestBudget &budget, const RequestText &text,
   field("installation", 3);
   field("installation_id", 4);
   budget.text(text.installation);
-  field("surface", 4);
-  budget.text(text.surface);
+  field("platform", 4);
   field("id", 3);
-  budget.text(text.user);
+  if (json) {
+    field("alternative", 4);
+    field("value", 4);
+    field("schema", 5);
+    field("id", 5);
+  }
   field("times", 2);
   field("control", 1);
   field("execution", 2);
@@ -252,25 +253,20 @@ auto deadline_from_ticks(std::int64_t ticks) -> Clock::time_point {
   return Clock::time_point{Clock::duration{static_cast<Tick>(ticks)}};
 }
 
-// Borrowed reference views let decode account retained DTOs before invoking
-// any reference codec or constructing owning text. Each occurrence is counted.
-struct ReferenceText {
+// Borrowed reference views for the DTO and its typed wire projection.
+struct ReferenceShape {
   std::string_view installation;
-  std::string_view surface;
-  std::string_view id;
+  bool has_kind = false;
 };
-auto reference_text(const bot_model::UserRef &ref) -> ReferenceText {
-  return {ref.installation.installation_id, ref.installation.surface.value(),
-          ref.id.serialized()};
+auto reference_shape(const bot_model::UserRef &ref) -> ReferenceShape {
+  return {ref.installation.installation_id};
 }
-auto reference_text(const bot_model::ConversationRef &ref) -> ReferenceText {
-  return {ref.installation.installation_id, ref.installation.surface.value(),
-          ref.id.serialized()};
+auto reference_shape(const bot_model::ConversationRef &ref) -> ReferenceShape {
+  return {ref.installation.installation_id, true};
 }
-auto reference_text(const bot_model::Json &ref) -> ReferenceText {
-  const auto &installation = ref.at("installation");
-  return {string(installation.at("installation_id")),
-          string(installation.at("surface")), string(ref.at("id"))};
+auto reference_shape(const bot_model::Json &ref) -> ReferenceShape {
+  return {string(ref.at("installation").at("installation_id")),
+          ref.at("id").at("value").contains("kind")};
 }
 class MutationProjection {
 public:
@@ -285,22 +281,33 @@ public:
     field(key, depth);
     budget_.text(value);
   }
-  void reference(std::string_view key, ReferenceText ref, std::size_t depth) {
+  void id(std::size_t depth, bool has_kind = false) {
+    field("id", depth);
+    if (json_) {
+      field("alternative", depth + 1);
+      field("value", depth + 1);
+      field("schema", depth + 2);
+      field("id", depth + 2);
+      if (has_kind)
+        field("kind", depth + 2);
+    }
+  }
+  void reference(std::string_view key, ReferenceShape ref, std::size_t depth) {
     field(key, depth);
     field("installation", depth + 1);
     text("installation_id", ref.installation, depth + 2);
-    text("surface", ref.surface, depth + 2);
-    text("id", ref.id, depth + 1);
+    field("platform", depth + 2);
+    id(depth + 1, ref.has_kind);
   }
   void message(const bot_model::MessageRef &ref) {
     field("message", 2);
-    reference("conversation", reference_text(ref.conversation), 3);
-    text("id", ref.id.serialized(), 3);
+    reference("conversation", reference_shape(ref.conversation), 3);
+    id(3);
   }
   void message(const bot_model::Json &ref) {
     field("message", 2);
-    reference("conversation", reference_text(ref.at("conversation")), 3);
-    text("id", string(ref.at("id")), 3);
+    reference("conversation", reference_shape(ref.at("conversation")), 3);
+    id(3);
   }
   void envelope(ExecutionMode mode,
                 std::optional<std::string_view> correlation) {
@@ -357,120 +364,120 @@ void project_parameters(MutationProjection &projection,
 
 void project_parameters(MutationProjection &projection,
                         const SetGroupKickParameters &parameters) {
-  projection.reference("group", reference_text(parameters.group), 2);
-  projection.reference("user", reference_text(parameters.user), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
+  projection.reference("user", reference_shape(parameters.user), 2);
   projection.field("reject_add_request", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         std::type_identity<SetGroupKickParameters>,
                         const bot_model::Json &parameters) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
-  projection.reference("user", reference_text(parameters.at("user")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
+  projection.reference("user", reference_shape(parameters.at("user")), 2);
   projection.field("reject_add_request", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         const SetGroupBanParameters &parameters) {
-  projection.reference("group", reference_text(parameters.group), 2);
-  projection.reference("user", reference_text(parameters.user), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
+  projection.reference("user", reference_shape(parameters.user), 2);
   projection.field("duration", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         std::type_identity<SetGroupBanParameters>,
                         const bot_model::Json &parameters) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
-  projection.reference("user", reference_text(parameters.at("user")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
+  projection.reference("user", reference_shape(parameters.at("user")), 2);
   projection.field("duration", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         const SetGroupWholeBanParameters &parameters) {
-  projection.reference("group", reference_text(parameters.group), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
   projection.field("enable", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         std::type_identity<SetGroupWholeBanParameters>,
                         const bot_model::Json &parameters) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
   projection.field("enable", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         const SetGroupAdminParameters &parameters) {
-  projection.reference("group", reference_text(parameters.group), 2);
-  projection.reference("user", reference_text(parameters.user), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
+  projection.reference("user", reference_shape(parameters.user), 2);
   projection.field("enable", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         std::type_identity<SetGroupAdminParameters>,
                         const bot_model::Json &parameters) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
-  projection.reference("user", reference_text(parameters.at("user")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
+  projection.reference("user", reference_shape(parameters.at("user")), 2);
   projection.field("enable", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         const SetGroupAnonymousParameters &parameters) {
-  projection.reference("group", reference_text(parameters.group), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
   projection.field("enable", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         std::type_identity<SetGroupAnonymousParameters>,
                         const bot_model::Json &parameters) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
   projection.field("enable", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         const SetGroupCardParameters &parameters) {
-  projection.reference("group", reference_text(parameters.group), 2);
-  projection.reference("user", reference_text(parameters.user), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
+  projection.reference("user", reference_shape(parameters.user), 2);
   projection.text("card", parameters.card, 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         std::type_identity<SetGroupCardParameters>,
                         const bot_model::Json &parameters) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
-  projection.reference("user", reference_text(parameters.at("user")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
+  projection.reference("user", reference_shape(parameters.at("user")), 2);
   projection.text("card", string(parameters.at("card")), 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         const SetGroupNameParameters &parameters) {
-  projection.reference("group", reference_text(parameters.group), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
   projection.text("group_name", parameters.group_name, 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         std::type_identity<SetGroupNameParameters>,
                         const bot_model::Json &parameters) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
   projection.text("group_name", string(parameters.at("group_name")), 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         const SetGroupLeaveParameters &parameters) {
-  projection.reference("group", reference_text(parameters.group), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
   projection.field("is_dismiss", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         std::type_identity<SetGroupLeaveParameters>,
                         const bot_model::Json &parameters) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
   projection.field("is_dismiss", 2);
 }
 
 void project_parameters(MutationProjection &projection,
                         const SetGroupSpecialTitleParameters &parameters) {
-  projection.reference("group", reference_text(parameters.group), 2);
-  projection.reference("user", reference_text(parameters.user), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
+  projection.reference("user", reference_shape(parameters.user), 2);
   projection.text("special_title", parameters.special_title, 2);
   projection.field("duration", 2);
 }
@@ -478,8 +485,8 @@ void project_parameters(MutationProjection &projection,
 void project_parameters(MutationProjection &projection,
                         std::type_identity<SetGroupSpecialTitleParameters>,
                         const bot_model::Json &parameters) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
-  projection.reference("user", reference_text(parameters.at("user")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
+  projection.reference("user", reference_shape(parameters.at("user")), 2);
   projection.text("special_title", string(parameters.at("special_title")), 2);
   projection.field("duration", 2);
 }
@@ -538,31 +545,29 @@ auto query_honor_kind(const bot_model::Json &value) -> HonorKind {
   throw std::invalid_argument("invalid standard honor spelling");
 }
 void query_scope_projection(MutationProjection &projection,
-                            std::string_view installation,
-                            std::string_view surface) {
+                            std::string_view installation) {
   projection.field("installation", 2);
   projection.text("installation_id", installation, 3);
-  projection.text("surface", surface, 3);
+  projection.field("platform", 3);
 }
 void validate_query_reference(const bot_model::UserRef &ref) {
-  QqNativeReferenceCodec{}.validate(ref);
+  obcx::onebot11::bot::detail::validate_onebot(ref);
 }
 void validate_query_reference(const bot_model::ConversationRef &ref) {
-  const QqNativeReferenceCodec codec;
-  codec.validate(ref);
-  if (codec.unpack(ref.id).kind != "group")
+  if (obcx::onebot11::bot::detail::conversation_id(ref).kind !=
+      bot_model::OneBotConversationId::Kind::Group)
     throw std::invalid_argument("standard query requires group scope");
 }
 void project_query_parameters(MutationProjection &projection,
                               const GetStrangerInfoParameters &parameters,
                               bool json) {
-  projection.reference("user", reference_text(parameters.user), 2);
+  projection.reference("user", reference_shape(parameters.user), 2);
   projection.field("no_cache", 2);
 }
 void project_query_parameters(MutationProjection &projection,
                               std::type_identity<GetStrangerInfoParameters>,
                               const bot_model::Json &parameters, bool json) {
-  projection.reference("user", reference_text(parameters.at("user")), 2);
+  projection.reference("user", reference_shape(parameters.at("user")), 2);
   projection.field("no_cache", 2);
 }
 void validate_query_parameters(const GetStrangerInfoParameters &p) {
@@ -571,45 +576,41 @@ void validate_query_parameters(const GetStrangerInfoParameters &p) {
 void project_query_parameters(MutationProjection &projection,
                               const GetLoginInfoParameters &parameters,
                               bool json) {
-  query_scope_projection(projection, parameters.installation.installation_id,
-                         parameters.installation.surface.value());
+  query_scope_projection(projection, parameters.installation.installation_id);
 }
 void project_query_parameters(MutationProjection &projection,
                               std::type_identity<GetLoginInfoParameters>,
                               const bot_model::Json &parameters, bool json) {
   query_scope_projection(
-      projection, string(parameters.at("installation").at("installation_id")),
-      string(parameters.at("installation").at("surface")));
+      projection, string(parameters.at("installation").at("installation_id")));
 }
 void validate_query_parameters(const GetLoginInfoParameters &p) {
-  QqNativeReferenceCodec{}.validate(p.installation);
+  obcx::onebot11::bot::detail::validate_onebot(p.installation);
 }
 void project_query_parameters(MutationProjection &projection,
                               const GetFriendListParameters &parameters,
                               bool json) {
-  query_scope_projection(projection, parameters.installation.installation_id,
-                         parameters.installation.surface.value());
+  query_scope_projection(projection, parameters.installation.installation_id);
 }
 void project_query_parameters(MutationProjection &projection,
                               std::type_identity<GetFriendListParameters>,
                               const bot_model::Json &parameters, bool json) {
   query_scope_projection(
-      projection, string(parameters.at("installation").at("installation_id")),
-      string(parameters.at("installation").at("surface")));
+      projection, string(parameters.at("installation").at("installation_id")));
 }
 void validate_query_parameters(const GetFriendListParameters &p) {
-  QqNativeReferenceCodec{}.validate(p.installation);
+  obcx::onebot11::bot::detail::validate_onebot(p.installation);
 }
 void project_query_parameters(MutationProjection &projection,
                               const GetGroupInfoParameters &parameters,
                               bool json) {
-  projection.reference("group", reference_text(parameters.group), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
   projection.field("no_cache", 2);
 }
 void project_query_parameters(MutationProjection &projection,
                               std::type_identity<GetGroupInfoParameters>,
                               const bot_model::Json &parameters, bool json) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
   projection.field("no_cache", 2);
 }
 void validate_query_parameters(const GetGroupInfoParameters &p) {
@@ -618,31 +619,29 @@ void validate_query_parameters(const GetGroupInfoParameters &p) {
 void project_query_parameters(MutationProjection &projection,
                               const GetGroupListParameters &parameters,
                               bool json) {
-  query_scope_projection(projection, parameters.installation.installation_id,
-                         parameters.installation.surface.value());
+  query_scope_projection(projection, parameters.installation.installation_id);
 }
 void project_query_parameters(MutationProjection &projection,
                               std::type_identity<GetGroupListParameters>,
                               const bot_model::Json &parameters, bool json) {
   query_scope_projection(
-      projection, string(parameters.at("installation").at("installation_id")),
-      string(parameters.at("installation").at("surface")));
+      projection, string(parameters.at("installation").at("installation_id")));
 }
 void validate_query_parameters(const GetGroupListParameters &p) {
-  QqNativeReferenceCodec{}.validate(p.installation);
+  obcx::onebot11::bot::detail::validate_onebot(p.installation);
 }
 void project_query_parameters(MutationProjection &projection,
                               const GetGroupMemberInfoParameters &parameters,
                               bool json) {
-  projection.reference("group", reference_text(parameters.group), 2);
-  projection.reference("user", reference_text(parameters.user), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
+  projection.reference("user", reference_shape(parameters.user), 2);
   projection.field("no_cache", 2);
 }
 void project_query_parameters(MutationProjection &projection,
                               std::type_identity<GetGroupMemberInfoParameters>,
                               const bot_model::Json &parameters, bool json) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
-  projection.reference("user", reference_text(parameters.at("user")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
+  projection.reference("user", reference_shape(parameters.at("user")), 2);
   projection.field("no_cache", 2);
 }
 void validate_query_parameters(const GetGroupMemberInfoParameters &p) {
@@ -654,12 +653,12 @@ void validate_query_parameters(const GetGroupMemberInfoParameters &p) {
 void project_query_parameters(MutationProjection &projection,
                               const GetGroupMemberListParameters &parameters,
                               bool json) {
-  projection.reference("group", reference_text(parameters.group), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
 }
 void project_query_parameters(MutationProjection &projection,
                               std::type_identity<GetGroupMemberListParameters>,
                               const bot_model::Json &parameters, bool json) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
 }
 void validate_query_parameters(const GetGroupMemberListParameters &p) {
   validate_query_reference(p.group);
@@ -667,7 +666,7 @@ void validate_query_parameters(const GetGroupMemberListParameters &p) {
 void project_query_parameters(MutationProjection &projection,
                               const GetGroupHonorInfoParameters &parameters,
                               bool json) {
-  projection.reference("group", reference_text(parameters.group), 2);
+  projection.reference("group", reference_shape(parameters.group), 2);
   if (json)
     projection.text("type", query_honor_name(parameters.type), 2);
   else
@@ -676,7 +675,7 @@ void project_query_parameters(MutationProjection &projection,
 void project_query_parameters(MutationProjection &projection,
                               std::type_identity<GetGroupHonorInfoParameters>,
                               const bot_model::Json &parameters, bool json) {
-  projection.reference("group", reference_text(parameters.at("group")), 2);
+  projection.reference("group", reference_shape(parameters.at("group")), 2);
   if (json)
     projection.text(
         "type", query_honor_name(query_honor_kind(parameters.at("type"))), 2);
@@ -714,14 +713,12 @@ void query_result_scope(RequestBudget &budget,
   budget.value(depth + 1);
   budget.text(scope.installation_id);
   budget.value(depth + 1);
-  budget.text(scope.surface.value());
 }
 void query_result_reference(RequestBudget &budget, const auto &ref,
                             std::size_t depth) {
   budget.value(depth);
   query_result_scope(budget, ref.installation, depth + 1);
   budget.value(depth + 1);
-  budget.text(ref.id.serialized());
 }
 void query_result_text(RequestBudget &budget, std::string_view text,
                        std::size_t depth) {
@@ -916,7 +913,7 @@ void project_query_result(RequestBudget &budget, const GroupHonorInfo &value,
 }
 void query_result_installation(const bot_model::BotInstallationRef &actual,
                                const bot_model::BotInstallationRef &expected) {
-  QqNativeReferenceCodec{}.validate(actual);
+  obcx::onebot11::bot::detail::validate_onebot(actual);
   if (actual != expected)
     throw std::invalid_argument("standard query result installation mismatch");
 }
@@ -1060,7 +1057,7 @@ void service_projection(RequestBudget &budget, const Request &request,
   MutationProjection projection(budget, json);
   projection.field("installation", 1);
   projection.text("installation_id", request.installation.installation_id, 2);
-  projection.text("surface", request.installation.surface.value(), 2);
+  projection.field("platform", 2);
   projection.field("parameters", 1);
   if constexpr (std::same_as<Request, GetCookiesRequest> ||
                 std::same_as<Request, GetCredentialsRequest>) {
@@ -1090,7 +1087,7 @@ void service_borrowed_projection(RequestBudget &budget,
   projection.field("installation", 1);
   projection.text("installation_id", string(installation.at("installation_id")),
                   2);
-  projection.text("surface", string(installation.at("surface")), 2);
+  projection.field("platform", 2);
   projection.field("parameters", 1);
   const auto &parameters = payload.at("parameters");
   if constexpr (std::same_as<Request, GetCookiesRequest> ||
@@ -1131,7 +1128,7 @@ auto service_delay(const bot_model::Json &value)
 template <ServiceRequest Request>
 void validate_service_fields(const Request &request) {
   request.control.validate();
-  QqNativeReferenceCodec{}.validate(request.installation);
+  obcx::onebot11::bot::detail::validate_onebot(request.installation);
   if constexpr (std::same_as<Request, SetRestartRequest>)
     if (request.parameters.delay)
       validate_service_delay(*request.parameters.delay);
@@ -1265,13 +1262,13 @@ void lookup_project_scope(MutationProjection &projection,
                           const bot_model::BotInstallationRef &scope) {
   projection.field("installation", 2);
   projection.text("installation_id", scope.installation_id, 3);
-  projection.text("surface", scope.surface.value(), 3);
+  projection.field("platform", 3);
 }
 void lookup_project_scope(MutationProjection &projection,
                           const bot_model::Json &scope) {
   projection.field("installation", 2);
   projection.text("installation_id", string(scope.at("installation_id")), 3);
-  projection.text("surface", string(scope.at("surface")), 3);
+  projection.field("platform", 3);
 }
 void lookup_project_parameters(MutationProjection &projection,
                                const GetMessageParameters &p,
@@ -1319,7 +1316,7 @@ void lookup_projection(RequestBudget &budget, const Request &request,
 template <typename Request>
 void lookup_validate_fields(const Request &request) {
   request.control.validate();
-  QqNativeReferenceCodec{}.validate(
+  obcx::onebot11::bot::detail::validate_onebot(
       bot_model::OperationTraits<Request>::installation(request));
 }
 
@@ -1364,7 +1361,7 @@ auto media_selector(const Request &request) -> const auto & {
     return request.parameters.record;
 }
 void media_project_fields(RequestBudget &budget, std::string_view installation,
-                          std::string_view surface, std::string_view filename,
+                          std::string_view filename,
                           std::optional<RecordFormat> format,
                           ExecutionMode mode,
                           std::optional<std::string_view> correlation,
@@ -1375,7 +1372,7 @@ void media_project_fields(RequestBudget &budget, std::string_view installation,
   if (json) {
     projection.field("installation", 1);
     projection.text("installation_id", installation, 2);
-    projection.text("surface", surface, 2);
+    projection.field("platform", 2);
     projection.field("parameters", 1);
     projection.text("file", filename, 2);
   } else {
@@ -1385,7 +1382,6 @@ void media_project_fields(RequestBudget &budget, std::string_view installation,
     budget.value(4);
     budget.text(installation);
     budget.value(4);
-    budget.text(surface);
     budget.value(3);
     budget.text(filename);
   }
@@ -1404,8 +1400,7 @@ void media_projection(RequestBudget &budget, const Request &request,
   selector.with_filename(
       SensitiveUse::ExplicitAccess, [&](std::string_view filename) {
         media_project_fields(
-            budget, selector.installation().installation_id,
-            selector.installation().surface.value(), filename,
+            budget, selector.installation().installation_id, filename,
             detail::media_result_context(request).requested_format,
             request.control.execution,
             request.control.correlation
@@ -1426,13 +1421,14 @@ void media_borrowed_projection(RequestBudget &budget,
   std::optional<RecordFormat> format;
   if constexpr (std::same_as<Request, GetRecordRequest>)
     format = media_format(parameters.at("out_format"));
-  media_project_fields(
-      budget, string(scope.at("installation_id")), string(scope.at("surface")),
-      string(parameters.at("file")), format, mode, correlation, false);
+  media_project_fields(budget, string(scope.at("installation_id")),
+                       string(parameters.at("file")), format, mode, correlation,
+                       false);
 }
 template <typename Request> void media_validate_fields(const Request &request) {
   request.control.validate();
-  QqNativeReferenceCodec{}.validate(media_selector(request).installation());
+  obcx::onebot11::bot::detail::validate_onebot(
+      media_selector(request).installation());
   if constexpr (std::same_as<Request, GetRecordRequest>)
     (void)media_format_name(request.parameters.out_format);
 }
@@ -1919,9 +1915,7 @@ auto GatewayCodec<standard::SendLikeRequest>::decode(const Json &payload)
   const auto &installation = user.at("installation");
   const auto &correlation = control.at("correlation");
   standard::RequestText text{
-      standard::string(installation.at("installation_id")),
-      standard::string(installation.at("surface")),
-      standard::string(user.at("id")), std::nullopt};
+      standard::string(installation.at("installation_id")), std::nullopt};
   if (!correlation.is_null()) {
     detail::require_object(correlation, "standard correlation");
     text.correlation = standard::string(correlation.at("attempt_id"));
@@ -5556,8 +5550,7 @@ SendPrivateMsgRequest::SendPrivateMsgRequest(
 void SendPrivateMsgRequest::validate() const {
   control.validate();
   detail::send_sdk_validate_envelope(parameters, control, value_limits);
-  (void)detail::encode_send_private_msg(parameters, QqNativeReferenceCodec{},
-                                        value_limits);
+  (void)detail::encode_send_private_msg(parameters, value_limits);
 }
 SendGroupMsgRequest::SendGroupMsgRequest(SendGroupMsgParameters parameters,
                                          CallControl control,
@@ -5567,8 +5560,7 @@ SendGroupMsgRequest::SendGroupMsgRequest(SendGroupMsgParameters parameters,
 void SendGroupMsgRequest::validate() const {
   control.validate();
   detail::send_sdk_validate_envelope(parameters, control, value_limits);
-  (void)detail::encode_send_group_msg(parameters, QqNativeReferenceCodec{},
-                                      value_limits);
+  (void)detail::encode_send_group_msg(parameters, value_limits);
 }
 SendMsgRequest::SendMsgRequest(SendMsgParameters parameters,
                                CallControl control, ValueLimits value_limits)
@@ -5577,8 +5569,7 @@ SendMsgRequest::SendMsgRequest(SendMsgParameters parameters,
 void SendMsgRequest::validate() const {
   control.validate();
   detail::send_sdk_validate_envelope(parameters, control, value_limits);
-  (void)detail::encode_send_msg(parameters, QqNativeReferenceCodec{},
-                                value_limits);
+  (void)detail::encode_send_msg(parameters, value_limits);
 }
 } // namespace obcx::onebot11::bot::standard
 
@@ -5603,8 +5594,7 @@ void OperationTraits<standard::SendPrivateMsgRequest>::validate_result(
           std::get_if<standard::Completed<standard::SendMessageData>>(
               &result.state))
     standard::detail::validate_send_result(
-        completed->value, request.parameters.target,
-        onebot11::bot::QqNativeReferenceCodec{}, request.value_limits);
+        completed->value, request.parameters.target, request.value_limits);
 }
 auto GatewayCodec<standard::SendPrivateMsgRequest>::encode(
     const standard::SendPrivateMsgRequest &request) -> Json {
@@ -5707,8 +5697,7 @@ void OperationTraits<standard::SendGroupMsgRequest>::validate_result(
           std::get_if<standard::Completed<standard::SendMessageData>>(
               &result.state))
     standard::detail::validate_send_result(
-        completed->value, request.parameters.target,
-        onebot11::bot::QqNativeReferenceCodec{}, request.value_limits);
+        completed->value, request.parameters.target, request.value_limits);
 }
 auto GatewayCodec<standard::SendGroupMsgRequest>::encode(
     const standard::SendGroupMsgRequest &request) -> Json {
@@ -5810,8 +5799,7 @@ void OperationTraits<standard::SendMsgRequest>::validate_result(
           std::get_if<standard::Completed<standard::SendMessageData>>(
               &result.state))
     standard::detail::validate_send_result(
-        completed->value, request.parameters.target,
-        onebot11::bot::QqNativeReferenceCodec{}, request.value_limits);
+        completed->value, request.parameters.target, request.value_limits);
 }
 auto GatewayCodec<standard::SendMsgRequest>::encode(
     const standard::SendMsgRequest &request) -> Json {

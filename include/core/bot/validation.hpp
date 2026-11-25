@@ -2,6 +2,7 @@
 
 #include "common/json_utils.hpp"
 
+#include <cstdint>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
@@ -62,6 +63,41 @@ private:
 // Inspect the already-owned wire tree without copying any payload buffers.
 inline void validate_bot_wire(const Json &document) {
   BotWireBudget{}.inspect(document);
+}
+
+inline void validate_utf8(std::string_view text) {
+  for (std::size_t i = 0; i < text.size();) {
+    const auto c = static_cast<unsigned char>(text[i++]);
+    if (c < 0x80)
+      continue;
+    unsigned n;
+    std::uint32_t value, minimum;
+    if (c >= 0xc2 && c <= 0xdf) {
+      n = 1;
+      value = c & 31;
+      minimum = 0x80;
+    } else if (c >= 0xe0 && c <= 0xef) {
+      n = 2;
+      value = c & 15;
+      minimum = 0x800;
+    } else if (c >= 0xf0 && c <= 0xf4) {
+      n = 3;
+      value = c & 7;
+      minimum = 0x10000;
+    } else
+      throw std::invalid_argument("invalid UTF-8");
+    if (text.size() - i < n)
+      throw std::invalid_argument("truncated UTF-8");
+    while (n--) {
+      const auto next = static_cast<unsigned char>(text[i++]);
+      if ((next & 0xc0) != 0x80)
+        throw std::invalid_argument("invalid UTF-8 continuation");
+      value = (value << 6) | (next & 63);
+    }
+    if (value < minimum || value > 0x10ffff ||
+        (value >= 0xd800 && value <= 0xdfff))
+      throw std::invalid_argument("noncanonical UTF-8");
+  }
 }
 
 inline void require_object(const Json &document, const std::string_view type) {

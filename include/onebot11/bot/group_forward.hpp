@@ -4,7 +4,7 @@
 #include "onebot11/bot/types.hpp"
 #include <span>
 namespace obcx::onebot11::bot {
-struct QqForwardRef {
+struct OneBotForwardRef {
   MessageRef source;
   std::string token;
   void validate() const {
@@ -16,8 +16,10 @@ struct QqForwardRef {
     // the native request serializer owns JSON escaping, not ID normalization.
     obcx::bot::detail::validate_utf8(token);
   }
-  auto operator==(const QqForwardRef &) const -> bool = default;
+  auto operator==(const OneBotForwardRef &) const -> bool = default;
 };
+using QqForwardRef = OneBotForwardRef;
+
 struct ForwardNode {
   UserRef author;
   std::string display_name;
@@ -296,14 +298,14 @@ struct OperationTraits<onebot11::bot::SendOneBotGroupForwardMessageRequest>
           return o.output_details;
         },
         v.outcome);
-    std::set<std::string_view> confirmed_ids;
+    std::set<MessageId> confirmed_ids;
     for (const auto &output : details)
-      confirmed_ids.insert(output.message.id.serialized());
-    std::set<std::string_view> seen;
+      confirmed_ids.insert(output.message.id);
+    std::set<MessageId> seen;
     for (const auto &entry : v.output_details) {
       if (entry.message.conversation != r.target ||
-          !seen.insert(entry.message.id.serialized()).second ||
-          !confirmed_ids.contains(entry.message.id.serialized()))
+          !seen.insert(entry.message.id).second ||
+          !confirmed_ids.contains(entry.message.id))
         throw std::invalid_argument(
             "QQ forward auxiliary output is not uniquely confirmed");
       if (entry.node_indices)
@@ -320,9 +322,8 @@ struct OperationTraits<onebot11::bot::SendOneBotGroupForwardMessageRequest>
           throw std::invalid_argument(
               "QQ forward has no common body associations");
     }
-    if (v.forward &&
-        (v.forward->source.conversation != r.target ||
-         !confirmed_ids.contains(v.forward->source.id.serialized())))
+    if (v.forward && (v.forward->source.conversation != r.target ||
+                      !confirmed_ids.contains(v.forward->source.id)))
       throw std::invalid_argument("QQ forward resource scope mismatch");
   }
 };

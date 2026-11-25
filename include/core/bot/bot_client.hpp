@@ -55,7 +55,7 @@ private:
         correlation->validate();
       request.validate();
       if (!OperationTraits<SendMessageRequest>::supports_surface(
-              request.target.installation.surface))
+              surface_for_platform(request.target.installation.platform)))
         throw std::invalid_argument("unsupported send surface");
       // Validate before the bounded copy; the envelope owns the supplied ID
       // before gateway suspension, independently of the caller's value.

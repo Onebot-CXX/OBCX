@@ -1,4 +1,5 @@
 #include "core/bot/operation_registry.hpp"
+#include "core/bot/bot_queries.hpp"
 #include "core/bot/self_identity_cache.hpp"
 #include "core/bot/structured_operation_binding.hpp"
 
@@ -42,7 +43,7 @@ OperationRegistry::OperationRegistry(
     std::shared_ptr<const PlatformAdapter> platform_adapter) {
   installation.validate();
   if (!platform_adapter ||
-      platform_adapter->codec().surface() != installation.surface)
+      platform_adapter->platform() != installation.platform)
     throw std::invalid_argument(
         "endpoint requires its registered platform adapter");
   auto evidence = std::make_shared<ReplyEvidenceStore>(installation);
@@ -70,7 +71,8 @@ void OperationRegistry::install(OperationBinding binding) {
        binding.owned_structured_invoke_ && !binding.invoke_ &&
        !binding.structured_invoke_ && binding.request_type_ != typeid(void));
   if (!valid_callable || !binding.supports_surface_ ||
-      !binding.supports_surface_(state_->installation.surface)) {
+      !binding.supports_surface_(
+          bot::surface_for_platform(state_->installation.platform))) {
     throw std::invalid_argument(
         "operation binding is incomplete or belongs to another surface");
   }
@@ -163,7 +165,7 @@ auto OperationRegistry::normalize_live_message(
                                      observation_id, *origin)
                      : binding->normalize_message(state->installation, event,
                                                   received_at, observation_id);
-  bot::binding::validate_native_event(binding->codec(), message);
+  message.validate();
   if (message.message.conversation.installation != state->installation ||
       message.received_at.unix_milliseconds != received_at.unix_milliseconds ||
       (message.reply && message.reply->reference() &&
@@ -197,8 +199,7 @@ auto OperationRegistry::reply_evidence() const
 auto OperationRegistry::admit_message(const bot::MessageReceived &message,
                                       std::uint64_t expected_generation)
     -> bool {
-  bot::binding::validate_native_event(state_->platform_adapter->codec(),
-                                      message);
+  message.validate();
   std::shared_lock lock(state_->mutex);
   return !state_->closed &&
          state_->reply_evidence->admit(message, expected_generation);
@@ -221,7 +222,7 @@ auto OperationRegistry::capture_message_admission_generation(
     -> MessageAdmissionGeneration {
   if (observed_self) {
     try {
-      state_->platform_adapter->codec().validate(*observed_self);
+      observed_self->validate();
     } catch (...) {
       return {{SelfObservationStatus::InvalidIdentity, std::nullopt},
               std::nullopt};
@@ -285,10 +286,10 @@ auto OperationRegistry::supported_actions(
         bot::BotOperationErrorCode::RouteNotFound,
         "operation installation was not found");
   }
-  if (installation.surface != state_->installation.surface) {
+  if (installation.platform != state_->installation.platform) {
     return reject<bot::SupportedActions>(
         bot::BotOperationErrorCode::SurfaceMismatch,
-        "operation installation surface does not match");
+        "operation installation platform does not match");
   }
   if (state_->closed) {
     return reject<bot::SupportedActions>(bot::BotOperationErrorCode::Cancelled,
@@ -364,13 +365,12 @@ void OperationRegistry::admit_send_evidence(
                                              &ConfirmedAuthorEvidence::message);
         if (found == authors.end())
           continue;
-        const auto &codec = state->platform_adapter->codec();
-        codec.validate(message);
+        message.validate();
         const bot::Sender *native = nullptr;
         if (found->native_author &&
             confirmed_author_detail::known_in_installation(
                 *found->native_author, state->installation)) {
-          bot::binding::validate_native_sender(codec, *found->native_author);
+          confirmed_author_detail::validate_author(*found->native_author);
           native = &*found->native_author;
         }
         // The self tag resolves ONLY against the original admission identity.
@@ -390,7 +390,7 @@ void OperationRegistry::admit_send_evidence(
           (void)admission->evidence->admit_confirmation(message, *native,
                                                         admission->generation);
         else if (found->initiating_self_proven) {
-          codec.validate(admission->initiating_user);
+          admission->initiating_user.validate();
           (void)admission->evidence->admit_confirmation(
               message, bot::KnownUser{admission->initiating_user},
               admission->generation);
@@ -451,10 +451,10 @@ auto OperationRegistry::invoke_owned(
                             "operation installation was not found"),
           std::nullopt};
     }
-    if (envelope.installation.surface != state->installation.surface) {
+    if (envelope.installation.platform != state->installation.platform) {
       co_return OperationCompletion{
           reject<bot::Json>(bot::BotOperationErrorCode::SurfaceMismatch,
-                            "operation installation surface does not match"),
+                            "operation installation platform does not match"),
           std::nullopt};
     }
     if (state->closed) {
@@ -485,7 +485,7 @@ auto OperationRegistry::invoke_owned(
     }
   }
   try {
-    validate_native_admission(*state, envelope);
+    validate_request_admission(*state, envelope);
   } catch (...) {
     co_return OperationCompletion{
         reject<bot::Json>(bot::BotOperationErrorCode::InvalidRequest,
@@ -509,9 +509,8 @@ auto OperationRegistry::invoke_structured_completed(
                                  std::move(admission));
 }
 
-void OperationRegistry::validate_native_admission(
+void OperationRegistry::validate_request_admission(
     const State &state, const bot::OperationEnvelope &envelope) {
-  const auto &codec = state.platform_adapter->codec();
   const auto validate = [&]<typename Request>() {
     if (envelope.action != bot::OperationTraits<Request>::action())
       return false;
@@ -519,10 +518,12 @@ void OperationRegistry::validate_native_admission(
     if (bot::OperationTraits<Request>::installation(request) !=
         state.installation)
       throw std::invalid_argument("request belongs to another installation");
-    bot::binding::validate_native_request(codec, request);
-    if constexpr (std::same_as<Request, bot::ResolveReplyRequest>)
-      bot::binding::validate_reply_admission(codec, *state.reply_evidence,
-                                             request);
+    request.validate();
+    if constexpr (std::same_as<Request, bot::ResolveReplyRequest>) {
+      if (!state.reply_evidence->admits(request.reply))
+        throw std::invalid_argument(
+            "reply relationship is not admitted evidence");
+    }
     return true;
   };
   (void)(validate.template operator()<bot::SendMessageRequest>() ||
@@ -558,11 +559,11 @@ auto OperationRegistry::invoke_structured_owned(
               "operation installation was not found"),
           StructuredCompletionDisposition::Failed};
     }
-    if (envelope.installation.surface != state->installation.surface) {
+    if (envelope.installation.platform != state->installation.platform) {
       co_return StructuredOperationCompletion{
           reject<bot::StructuredOperationValue>(
               bot::BotOperationErrorCode::SurfaceMismatch,
-              "operation installation surface does not match"),
+              "operation installation platform does not match"),
           StructuredCompletionDisposition::Failed};
     }
     if (state->closed) {
@@ -598,7 +599,7 @@ auto OperationRegistry::invoke_structured_owned(
     }
   }
   try {
-    validate_native_admission(*state, envelope);
+    validate_request_admission(*state, envelope);
   } catch (...) {
     co_return StructuredOperationCompletion{
         reject<bot::StructuredOperationValue>(
@@ -654,11 +655,11 @@ auto OperationRegistry::invoke_owned_structured_state(
               "operation installation was not found"),
           StructuredCompletionDisposition::Failed};
     }
-    if (envelope.installation.surface != state->installation.surface) {
+    if (envelope.installation.platform != state->installation.platform) {
       co_return StructuredOperationCompletion{
           reject<bot::StructuredOperationValue>(
               bot::BotOperationErrorCode::SurfaceMismatch,
-              "operation installation surface does not match"),
+              "operation installation platform does not match"),
           StructuredCompletionDisposition::Failed};
     }
     if (state->closed) {

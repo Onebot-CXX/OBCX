@@ -33,10 +33,13 @@ namespace obcx::core {
 enum class ActorAbiGeneration : std::uint32_t {
   Unknown = 0,
   V2 = 2,
+  V3 = 3,
 };
 
-inline constexpr auto OBCX_ACTOR_ABI_GENERATION_V2 =
-    static_cast<std::uint32_t>(ActorAbiGeneration::V2);
+// V3 changes bot IDs and DbValue in the C++ types crossing the actor boundary.
+// The C entrypoint protocol remains v2; its generation probe rejects old DSOs.
+inline constexpr auto OBCX_ACTOR_ABI_GENERATION_V3 =
+    static_cast<std::uint32_t>(ActorAbiGeneration::V3);
 
 namespace detail {
 

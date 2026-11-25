@@ -1,3 +1,4 @@
+#include "native_refs.hpp"
 #include "standard_login_codec.hpp"
 
 #include <cmath>
@@ -32,7 +33,6 @@ public:
     node(depth + 1);
     text(scope.installation_id);
     node(depth + 1);
-    text(scope.surface.value());
   }
   void inspect(const bot_model::Json &value, std::size_t depth) {
     node(depth);
@@ -54,30 +54,24 @@ private:
   std::size_t bytes_{};
   std::size_t nodes_{};
 };
-void login_scope(const GetLoginInfoParameters &parameters,
-                 const bot_model::binding::NativeReferenceCodec &codec) {
-  codec.validate(parameters.installation);
-  if (parameters.installation.surface.value() != "onebot11.qq")
-    throw std::invalid_argument("invalid standard login installation");
+void login_scope(const GetLoginInfoParameters &parameters) {
+  obcx::onebot11::bot::detail::validate_onebot(parameters.installation);
 }
 } // namespace
 
-auto encode_get_login_info(
-    const GetLoginInfoParameters &parameters,
-    const bot_model::binding::NativeReferenceCodec &codec,
-    const ValueLimits &limits) -> bot_model::Json {
+auto encode_get_login_info(const GetLoginInfoParameters &parameters,
+                           const ValueLimits &limits) -> bot_model::Json {
   LoginBudget budget(limits);
   budget.node(0);
   budget.scope(parameters.installation, 1);
   budget.node(0); // Native empty params object.
-  login_scope(parameters, codec);
+  login_scope(parameters);
   return bot_model::Json::object();
 }
 
-auto decode_get_login_info(
-    const bot_model::Json &data, const GetLoginInfoParameters &parameters,
-    const bot_model::binding::NativeReferenceCodec &codec,
-    const ValueLimits &limits) -> LoginInfo {
+auto decode_get_login_info(const bot_model::Json &data,
+                           const GetLoginInfoParameters &parameters,
+                           const ValueLimits &limits) -> LoginInfo {
   LoginBudget budget(limits);
   budget.node(0);
   budget.scope(parameters.installation, 1);
@@ -98,7 +92,7 @@ auto decode_get_login_info(
   budget.node(1);
   budget.node(1);
   budget.text(nickname);
-  login_scope(parameters, codec);
+  login_scope(parameters);
   return {parameters.installation, user_id, nickname};
 }
 } // namespace obcx::onebot11::bot::standard::detail

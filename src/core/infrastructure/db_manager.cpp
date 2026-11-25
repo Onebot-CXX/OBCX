@@ -8,6 +8,7 @@
 #include <deque>
 #include <filesystem>
 #include <future>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -57,6 +58,16 @@ void bind_value(sqlite3_stmt *stmt, const int index, const DbValue &value) {
         } else if constexpr (std::is_same_v<Value, std::string>) {
           sqlite3_bind_text(stmt, index, typed_value.c_str(), -1,
                             SQLITE_TRANSIENT);
+        } else if constexpr (std::is_same_v<Value, DbBlob>) {
+          static constexpr std::uint8_t empty_blob = 0;
+          if (typed_value.size() > std::numeric_limits<int>::max())
+            throw std::length_error("SQLite BLOB exceeds bind size limit");
+          const auto rc = sqlite3_bind_blob(
+              stmt, index,
+              typed_value.empty() ? &empty_blob : typed_value.data(),
+              static_cast<int>(typed_value.size()), SQLITE_TRANSIENT);
+          if (rc != SQLITE_OK)
+            throw std::runtime_error(sqlite3_errstr(rc));
         }
       },
       value);
@@ -82,13 +93,15 @@ auto column_value(sqlite3_stmt *stmt, const int column) -> DbValue {
   case SQLITE_NULL:
     return nullptr;
   case SQLITE_BLOB: {
-    const auto *blob = sqlite3_column_blob(stmt, column);
+    const auto *blob =
+        static_cast<const std::uint8_t *>(sqlite3_column_blob(stmt, column));
     const auto size = sqlite3_column_bytes(stmt, column);
-    if (blob == nullptr || size <= 0) {
-      return std::string{};
-    }
-    return std::string{static_cast<const char *>(blob),
-                       static_cast<size_t>(size)};
+    if (blob == nullptr &&
+        sqlite3_errcode(sqlite3_db_handle(stmt)) == SQLITE_NOMEM)
+      throw std::runtime_error("SQLite could not read BLOB");
+    if (size == 0)
+      return DbBlob{};
+    return DbBlob(blob, blob + size);
   }
   default:
     return nullptr;

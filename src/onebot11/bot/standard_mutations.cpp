@@ -1,8 +1,6 @@
+#include "native_refs.hpp"
 #include "standard_mutation_codec.hpp"
 
-#include "onebot11/bot/platform_adapter.hpp"
-
-#include <charconv>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
@@ -13,37 +11,33 @@ namespace obcx::onebot11::bot::standard {
 namespace {
 namespace bot_model = obcx::bot;
 
-// Always use the genuine QQ codec, including its canonical spelling/ranges.
-// These helpers only inspect existing references; they never mint new ones.
-auto native_id(const auto &id) -> std::int64_t {
-  const auto parts = QqNativeReferenceCodec{}.unpack(id);
-  std::int64_t result;
-  const auto &text = parts.components.front();
-  const auto [end, error] =
-      std::from_chars(text.data(), text.data() + text.size(), result);
-  if (error != std::errc{} || end != text.data() + text.size())
-    throw std::invalid_argument("invalid mutation reference identity");
-  return result;
+auto native_id(const bot_model::UserId &id) -> std::int64_t {
+  return std::get<bot_model::OneBotUserId>(id).id;
+}
+auto native_id(const bot_model::ConversationId &id) -> std::int64_t {
+  return std::get<bot_model::OneBotConversationId>(id).id;
+}
+auto native_id(const bot_model::MessageId &id) -> std::int64_t {
+  return std::get<bot_model::OneBotMessageId>(id).id;
 }
 
 void validate_group(const bot_model::ConversationRef &group) {
-  const QqNativeReferenceCodec codec;
-  codec.validate(group);
-  if (codec.unpack(group.id).kind != "group")
+  if (obcx::onebot11::bot::detail::conversation_id(group).kind !=
+      bot_model::OneBotConversationId::Kind::Group)
     throw std::invalid_argument("mutation requires group scope");
 }
 
 void validate_group_user(const bot_model::ConversationRef &group,
                          const bot_model::UserRef &user) {
   validate_group(group);
-  QqNativeReferenceCodec{}.validate(user);
+  obcx::onebot11::bot::detail::validate_onebot(user);
   if (group.installation != user.installation)
     throw std::invalid_argument("mutation reference installation mismatch");
 }
 
 void validate_installation(const bot_model::BotInstallationRef &expected,
                            const bot_model::BotInstallationRef &actual) {
-  QqNativeReferenceCodec{}.validate(expected);
+  obcx::onebot11::bot::detail::validate_onebot(expected);
   if (expected != actual)
     throw std::invalid_argument("mutation target installation mismatch");
 }
@@ -80,10 +74,9 @@ auto duration_value(const DurationSeconds &duration) -> ParameterValue {
 }
 
 // One ledger covers the actual borrowed DTOs and generated JSON. DTO member
-// names are not strings; only generated JSON keys consume key bytes. Opaque
-// references are charged before existing validation can decode them. Internal
-// bounded codec scratch is not a ValueLimits projection: total preparation,
-// residency and escaped envelope accounting remain CallLimits integration work.
+// names are not strings; only generated JSON keys consume key bytes. Total
+// preparation, residency and escaped envelope accounting remain CallLimits
+// integration work.
 class MutationValueBudget {
 public:
   explicit MutationValueBudget(const ValueLimits &limits) : limits_(limits) {
@@ -115,26 +108,26 @@ public:
                     std::size_t depth) {
     value(depth);
     string(installation.installation_id, depth + 1);
-    string(installation.surface.value(), depth + 1);
+    value(depth + 1);
   }
 
   void reference(const bot_model::UserRef &user, std::size_t depth) {
     value(depth);
     installation(user.installation, depth + 1);
-    string(user.id.serialized(), depth + 1);
+    value(depth + 1);
   }
 
   void reference(const bot_model::ConversationRef &conversation,
                  std::size_t depth) {
     value(depth);
     installation(conversation.installation, depth + 1);
-    string(conversation.id.serialized(), depth + 1);
+    value(depth + 1);
   }
 
   void reference(const bot_model::MessageRef &message, std::size_t depth) {
     value(depth);
     reference(message.conversation, depth + 1);
-    string(message.id.serialized(), depth + 1);
+    value(depth + 1);
   }
 
   void duration(std::size_t depth) {
@@ -179,13 +172,13 @@ auto encode_fields(MutationValueBudget &budget,
 } // namespace
 
 void SendLikeParameters::validate() const {
-  QqNativeReferenceCodec{}.validate(user);
+  obcx::onebot11::bot::detail::validate_onebot(user);
   if (times < 0)
     throw std::invalid_argument("times must be nonnegative");
 }
 
 void DeleteMsgParameters::validate() const {
-  QqNativeReferenceCodec{}.validate(message);
+  obcx::onebot11::bot::detail::validate_onebot(message);
   const auto id = native_id(message.id);
   if (id < std::numeric_limits<std::int32_t>::min() ||
       id > std::numeric_limits<std::int32_t>::max())

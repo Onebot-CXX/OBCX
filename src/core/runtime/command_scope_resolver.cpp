@@ -20,7 +20,8 @@ auto configured_installation(const common::RuntimeConfigSnapshot &snapshot,
         catalog->ingress_platform(metadata.surface) != platform ||
         !catalog->platform_adapter(metadata.surface))
       break;
-    return {metadata.installation_id, metadata.surface};
+    return {bot::platform_from_surface(metadata.surface),
+            metadata.installation_id};
   }
   throw std::invalid_argument("command installation is unavailable");
 }
@@ -33,7 +34,7 @@ auto configured_source_projector(const common::RuntimeConfigSnapshot &snapshot,
     const auto &metadata = plan->metadata();
     if (!metadata.enabled ||
         metadata.installation_id != installation.installation_id ||
-        metadata.surface != installation.surface)
+        metadata.surface != bot::surface_for_platform(installation.platform))
       continue;
     const auto adapter = plan->command_adapter();
     if (adapter && adapter->platform() == platform) {

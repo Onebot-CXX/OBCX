@@ -4,6 +4,7 @@
 
 namespace obcx::telegram::bot {
 
-inline const obcx::bot::SurfaceId surface{"telegram.bot_api"};
+inline const auto &surface =
+    obcx::bot::surface_for_platform(obcx::bot::Platform::Telegram);
 
 } // namespace obcx::telegram::bot

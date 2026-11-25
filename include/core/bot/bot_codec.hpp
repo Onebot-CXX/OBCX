@@ -1,13 +1,18 @@
 #pragma once
 
-#include "core/bot/bot_ids.hpp"
 #include "core/bot/gateway_codec.hpp"
+#include "core/bot/validation.hpp"
+
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <concepts>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <tuple>
 #include <variant>
+#include <vector>
 
 namespace obcx::bot {
 // Wire schema 1 is the bot DTO schema, not actor input-contract schema 3.
@@ -35,17 +40,19 @@ inline void validate_binary_budget(const Json &d, std::size_t item_limit,
                                    std::size_t total_limit) {
   validate_bot_wire(d);
   std::size_t total = 0;
-  auto walk = [&](auto &&self, const Json &v) -> void {
-    if (v.is_binary()) {
+  // Only owned media bytes count toward caller-supplied media limits. Fixed
+  // binary ID fields (UUIDs) count toward the general wire budget above.
+  auto walk = [&](auto &&self, const Json &v, bool media_bytes) -> void {
+    if (media_bytes && v.is_binary()) {
       const auto size = v.get_binary().size();
       if (size > item_limit || size > total_limit - total)
         throw std::invalid_argument("binary media exceeds request budget");
       total += size;
     } else if (v.is_structured())
-      for (const auto &item : v)
-        self(self, item);
+      for (auto it = v.begin(); it != v.end(); ++it)
+        self(self, *it, v.is_object() && it.key() == "bytes");
   };
-  walk(walk, d);
+  walk(walk, d, false);
 }
 
 template <class T> struct BotDecodePreflight {
@@ -98,6 +105,8 @@ template <class T> auto bot_encode(const T &value) -> Json {
     return d;
   } else if constexpr (IsOptional<T>::value) {
     return value ? bot_encode(*value) : Json(nullptr);
+  } else if constexpr (std::same_as<T, std::array<std::uint8_t, 16>>) {
+    return Json::binary({value.begin(), value.end()});
   } else if constexpr (std::same_as<T, std::vector<std::uint8_t>>) {
     if (value.size() > bot_maximum_bytes)
       throw std::invalid_argument("bot binary exceeds hard bound");
@@ -148,6 +157,26 @@ template <class T> auto bot_decode(const Json &d) -> T {
     if (d.is_null())
       return std::nullopt;
     return bot_decode<typename IsOptional<T>::value_type>(d);
+  } else if constexpr (std::same_as<T, std::array<std::uint8_t, 16>>) {
+    T result{};
+    if (d.is_binary() && !d.get_binary().has_subtype() &&
+        d.get_binary().size() == result.size()) {
+      std::ranges::copy(d.get_binary(), result.begin());
+      return result;
+    }
+    // nlohmann's JSON text representation of an untagged byte string.
+    if (d.is_object()) {
+      require_only_keys(d, "bot UUID", {"bytes", "subtype"});
+      const auto &bytes = d.at("bytes");
+      if (d.at("subtype").is_null() && bytes.is_array() &&
+          bytes.size() == result.size()) {
+        std::ranges::transform(bytes, result.begin(), [](const Json &b) {
+          return static_cast<std::uint8_t>(bounded_unsigned(b, 255));
+        });
+        return result;
+      }
+    }
+    throw std::invalid_argument("expected 16-byte bot UUID");
   } else if constexpr (std::same_as<T, std::vector<std::uint8_t>>) {
     if (!d.is_binary() || d.get_binary().size() > bot_maximum_bytes)
       throw std::invalid_argument("expected bounded binary media");

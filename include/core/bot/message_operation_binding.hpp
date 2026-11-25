@@ -2,7 +2,7 @@
 
 // Process-only outcome binding. Public gateway/result wire layouts are
 // unchanged.
-#include "core/bot/native_reference_codec.hpp"
+#include "core/bot/bot_events.hpp"
 #include "core/bot/send_gateway_codec.hpp"
 #include "core/bot/typed_operation.hpp"
 
@@ -51,6 +51,14 @@ inline auto known_in_installation(const bot::Sender &sender,
       },
       sender);
 }
+inline void validate_author(const bot::Sender &sender) {
+  std::visit(
+      [](const auto &author) {
+        if constexpr (requires { author.validate(); })
+          author.validate();
+      },
+      sender);
+}
 inline auto messages(const bot::SendOutcome &outcome)
     -> const std::vector<bot::MessageRef> & {
   return std::visit(
@@ -70,14 +78,13 @@ public:
   void initiating_self(const bot::MessageRef &message) noexcept {
     collect(message, nullptr);
   }
-  // The owning platform validates native identity before supplying a claim.
-  void native_author(const bot::MessageRef &message, const bot::Sender &author,
-                     const bot::binding::NativeReferenceCodec &codec) noexcept {
+  void native_author(const bot::MessageRef &message,
+                     const bot::Sender &author) noexcept {
     try {
       if (!confirmed_author_detail::known_in_installation(
               author, message.conversation.installation))
         return;
-      bot::binding::validate_native_sender(codec, author);
+      confirmed_author_detail::validate_author(author);
       collect(message, &author);
     } catch (...) {
       // Optional proof must never change a physical send's result.
@@ -101,10 +108,7 @@ private:
   template <class Reference>
   static void charge_reference(bot::detail::BotWireBudget &budget,
                                const Reference &reference) {
-    budget.nodes();
-    budget.bytes(reference.installation.installation_id.size());
-    budget.bytes(reference.installation.surface.value().size());
-    budget.bytes(reference.id.serialized().size());
+    bot::detail::inspect_send_wire_value(reference, budget);
   }
   void collect(const bot::MessageRef &message,
                const bot::Sender *author) noexcept {
@@ -128,9 +132,7 @@ private:
       message.validate();
       auto charged = budget_;
       if (found == records_.end()) {
-        charged.nodes();
-        charge_reference(charged, message.conversation);
-        charged.bytes(message.id.serialized().size());
+        bot::detail::inspect_send_wire_value(message, charged);
       }
       if (author)
         std::visit(

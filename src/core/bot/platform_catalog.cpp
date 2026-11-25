@@ -14,8 +14,8 @@ void BotPlatformCatalog::register_recipe(BotRecipeRegistration registration) {
   if (!bot::detail::valid_bot_id(registration.transport) ||
       !bot::detail::valid_bot_id(registration.ingress_platform) ||
       !registration.parse || !registration.platform_adapter ||
-      registration.platform_adapter->codec().surface() !=
-          registration.surface) {
+      registration.platform_adapter->platform() !=
+          bot::platform_from_surface(registration.surface)) {
     throw std::invalid_argument("incomplete bot recipe registration");
   }
   for (const auto &[key, existing] : recipes_) {

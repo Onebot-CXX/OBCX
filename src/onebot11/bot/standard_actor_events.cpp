@@ -360,7 +360,7 @@ auto make_actor_service_contributor(
     std::shared_ptr<StandardEventCapabilityV1> source)
     -> std::shared_ptr<core::ActorServiceContributor> {
   installation.validate();
-  if (installation.surface != obcx::bot::SurfaceId{"onebot11.qq"} || !source)
+  if (installation.platform != obcx::bot::Platform::OneBot11 || !source)
     throw std::invalid_argument("invalid standard actor event source");
   return std::make_shared<NativeContributor>(std::move(installation),
                                              std::move(source));
@@ -371,7 +371,7 @@ auto make_planned_standard_actor_service_contributor(
     std::weak_ptr<core::BotInstallationDirectory> directory)
     -> std::shared_ptr<core::ActorServiceContributor> {
   installation.validate();
-  if (installation.surface != obcx::bot::SurfaceId{"onebot11.qq"})
+  if (installation.platform != obcx::bot::Platform::OneBot11)
     throw std::invalid_argument("invalid planned standard actor event source");
   return std::make_shared<PlannedContributor>(std::move(installation),
                                               std::move(directory));

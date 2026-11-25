@@ -1,3 +1,4 @@
+#include "native_refs.hpp"
 #include "standard_composition_codec.hpp"
 
 #include <array>
@@ -9,7 +10,6 @@
 namespace obcx::onebot11::bot::standard::detail {
 namespace {
 using Json = obcx::bot::Json;
-using Codec = obcx::bot::binding::NativeReferenceCodec;
 using Field = ContentField;
 
 // All arithmetic is checked before it can affect allocation or indexing.
@@ -54,7 +54,7 @@ void inspect_message(ContentBudget &budget, const obcx::bot::MessageRef &ref,
                      std::size_t depth) {
   budget.node(depth);
   inspect_reference(budget, ref.conversation, depth + 1);
-  budget.string_value(ref.id.serialized(), depth + 1);
+  budget.node(depth + 1);
 }
 void inspect_composition(ContentBudget &budget, const MessageInput &input) {
   budget.node(0);
@@ -104,29 +104,20 @@ void delegated(DelegatedWork work) {
     invalid_content();
 }
 auto message_id(const obcx::bot::MessageRef &message,
-                const obcx::bot::ConversationRef &destination,
-                const Codec &codec, bool reply) -> std::string {
-  codec.validate(message);
+                const obcx::bot::ConversationRef &destination, bool reply)
+    -> std::string {
+  obcx::onebot11::bot::detail::validate_onebot(message);
   if (message.conversation.installation != destination.installation ||
       (reply && message.conversation != destination))
     invalid_content();
-  auto parts = codec.unpack(message.id);
-  if (parts.kind != "message" || parts.components.size() != 1)
-    invalid_content();
-  // Scoped references retain the existing native codec's canonical signed
-  // identity range. Only the distinct MessageSelector is signed-int32.
-  return std::move(parts.components[0]);
+  return std::to_string(std::get<obcx::bot::OneBotMessageId>(message.id).id);
 }
 auto author_id(const obcx::bot::UserRef &author,
-               const obcx::bot::ConversationRef &destination,
-               const Codec &codec) -> std::string {
-  codec.validate(author);
+               const obcx::bot::ConversationRef &destination) -> std::string {
+  obcx::onebot11::bot::detail::validate_onebot(author);
   if (author.installation != destination.installation)
     invalid_content();
-  auto parts = codec.unpack(author.id);
-  if (parts.kind != "user" || parts.components.size() != 1)
-    invalid_content();
-  return std::move(parts.components[0]);
+  return std::to_string(std::get<obcx::bot::OneBotUserId>(author.id).id);
 }
 
 // Requires the COMPLETE borrowed graph preflight. Views and native ID scratch
@@ -134,13 +125,12 @@ auto author_id(const obcx::bot::UserRef &author,
 template <class Visit>
 void visit_segment(const Segment &segment,
                    const obcx::bot::ConversationRef &destination,
-                   const Codec &codec, const ValueLimits &limits,
-                   Visit &&visit) {
+                   const ValueLimits &limits, Visit &&visit) {
   std::visit(
       [&](const auto &value) {
         using T = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<T, SendLeaf>) {
-          visit_leaf(value, destination.installation, codec,
+          visit_leaf(value, destination.installation,
                      [&](std::string_view type, std::span<const Field> fields) {
                        visit(type, fields,
                              static_cast<const SequenceIndex *>(nullptr));
@@ -154,11 +144,11 @@ void visit_segment(const Segment &segment,
           const SequenceIndex *child = nullptr;
           if constexpr (std::is_same_v<T, Reply>) {
             type = "reply";
-            native = message_id(value.target, destination, codec, true);
+            native = message_id(value.target, destination, true);
             fields[0] = {"id", native};
           } else if constexpr (std::is_same_v<T, ScopedReferenceNode>) {
             delegated(value.work);
-            native = message_id(value.message, destination, codec, false);
+            native = message_id(value.message, destination, false);
             fields[0] = {"id", native};
           } else if constexpr (std::is_same_v<T, IdSelectedNode>) {
             delegated(value.work);
@@ -175,7 +165,7 @@ void visit_segment(const Segment &segment,
               invalid_content();
             fields[0] = {"id", std::string_view(decimal.data(), end)};
           } else if constexpr (std::is_same_v<T, AuthoredNode>) {
-            native = author_id(value.author, destination, codec);
+            native = author_id(value.author, destination);
             fields[0] = {"user_id", native};
             fields[1] = {"nickname", value.nickname};
             count = 2;
@@ -206,16 +196,15 @@ void emit_authored_cq(std::span<const Field> fields, Emit &&emit,
 template <bool Materialize>
 auto prepare_composition(const MessageInput &input,
                          const obcx::bot::ConversationRef &destination,
-                         const Codec &codec, ContentBudget &budget,
-                         std::size_t message_depth)
+                         ContentBudget &budget, std::size_t message_depth)
     -> std::conditional_t<Materialize, EncodedContent, bool> {
   budget.limits().validate();
   inspect_reference(budget, destination, 0);
   inspect_composition(budget, input);
-  // Nothing input-sized was allocated and no opaque reference was decoded
+  // Nothing input-sized was allocated and no native decimal ID was formatted
   // above.
-  codec.validate(destination);
-  if (destination.installation.surface.value() != "onebot11.qq")
+  obcx::onebot11::bot::detail::validate_onebot(destination);
+  if (destination.installation.platform != obcx::bot::Platform::OneBot11)
     invalid_content();
   budget.node(0); // EncodedContent
   budget.node(1); // auto_escape
@@ -261,7 +250,7 @@ auto prepare_composition(const MessageInput &input,
   // Reject every invalid scope/delegation/leaf before generated reservation.
   for (const auto &sequence : sequences)
     for (const auto &segment : sequence.segments)
-      visit_segment(segment, destination, codec, budget.limits(),
+      visit_segment(segment, destination, budget.limits(),
                     [](std::string_view, std::span<const Field>,
                        const SequenceIndex *) {});
 
@@ -276,7 +265,7 @@ auto prepare_composition(const MessageInput &input,
       budget.node(depth); // message array or retained CQ string
     for (const auto &segment : sequence.segments)
       visit_segment(
-          segment, destination, codec, budget.limits(),
+          segment, destination, budget.limits(),
           [&](std::string_view type, std::span<const Field> fields,
               const SequenceIndex *child) {
             if (cq) {
@@ -323,7 +312,7 @@ auto prepare_composition(const MessageInput &input,
       }
       for (const auto &segment : sequence.segments)
         visit_segment(
-            segment, destination, codec, budget.limits(),
+            segment, destination, budget.limits(),
             [&](std::string_view type, std::span<const Field> fields,
                 const SequenceIndex *child) {
               if (cq) {
@@ -368,10 +357,10 @@ auto composition_scratch_bytes(std::size_t sequence_count) -> std::size_t {
 }
 auto validate_composition(const MessageInput &input,
                           const obcx::bot::ConversationRef &destination,
-                          const Codec &codec, ContentBudget &budget,
-                          std::size_t message_depth) -> bool {
+                          ContentBudget &budget, std::size_t message_depth)
+    -> bool {
   try {
-    return prepare_composition<false>(input, destination, codec, budget,
+    return prepare_composition<false>(input, destination, budget,
                                       message_depth);
   } catch (const std::exception &) {
     invalid_content();
@@ -379,17 +368,15 @@ auto validate_composition(const MessageInput &input,
 }
 auto encode_composition(const MessageInput &input,
                         const obcx::bot::ConversationRef &destination,
-                        const Codec &codec, ContentBudget &budget)
-    -> EncodedContent {
-  return encode_composition(input, destination, codec, budget, 1);
+                        ContentBudget &budget) -> EncodedContent {
+  return encode_composition(input, destination, budget, 1);
 }
 auto encode_composition(const MessageInput &input,
                         const obcx::bot::ConversationRef &destination,
-                        const Codec &codec, ContentBudget &budget,
-                        std::size_t message_depth) -> EncodedContent {
+                        ContentBudget &budget, std::size_t message_depth)
+    -> EncodedContent {
   try {
-    return prepare_composition<true>(input, destination, codec, budget,
-                                     message_depth);
+    return prepare_composition<true>(input, destination, budget, message_depth);
   } catch (const std::exception &) {
     // No native IDs, selector values, paths or caller content in diagnostics.
     invalid_content();
@@ -397,9 +384,8 @@ auto encode_composition(const MessageInput &input,
 }
 auto encode_composition(const MessageInput &input,
                         const obcx::bot::ConversationRef &destination,
-                        const Codec &codec, const ValueLimits &limits)
-    -> EncodedContent {
+                        const ValueLimits &limits) -> EncodedContent {
   ContentBudget budget(limits);
-  return encode_composition(input, destination, codec, budget);
+  return encode_composition(input, destination, budget);
 }
 } // namespace obcx::onebot11::bot::standard::detail

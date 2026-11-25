@@ -1,6 +1,6 @@
+#include "native_refs.hpp"
 #include "standard_composition_codec.hpp"
 #include "standard_send_codec.hpp"
-#include <charconv>
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -111,20 +111,29 @@ void send_sdk_inspect(ContentBudget &budget, const T &value,
   } else if constexpr (std::same_as<T, bot_model::BotInstallationRef>) {
     budget.string("installation_id");
     budget.string_value(value.installation_id, depth + 1);
-    budget.string("surface");
-    budget.string_value(value.surface.value(), depth + 1);
+    budget.string("platform");
+    budget.node(depth + 1);
   } else if constexpr (std::same_as<T, bot_model::UserRef> ||
                        std::same_as<T, bot_model::ConversationRef>) {
     budget.string("installation");
     send_sdk_inspect(budget, value.installation, depth + 1);
     budget.string("id");
-    budget.string_value(value.id.serialized(), depth + 1);
+    send_sdk_inspect(budget, value.id, depth + 1);
   } else if constexpr (std::same_as<T, bot_model::MessageRef>) {
     budget.string("conversation");
     send_sdk_inspect(budget, value.conversation, depth + 1);
     budget.string("id");
-    budget.string_value(value.id.serialized(), depth + 1);
+    send_sdk_inspect(budget, value.id, depth + 1);
   } else if constexpr (dd::BotRecord<T>) {
+    if constexpr (std::same_as<T, bot_model::OneBotUserId> ||
+                  std::same_as<T, bot_model::OneBotMessageId> ||
+                  std::same_as<T, bot_model::OneBotConversationId> ||
+                  std::same_as<T, bot_model::TelegramUserId> ||
+                  std::same_as<T, bot_model::TelegramMessageId> ||
+                  std::same_as<T, bot_model::TelegramConversationId>) {
+      budget.string("schema");
+      budget.node(depth + 1);
+    }
     std::apply(
         [&](auto... field) {
           ((budget.string(field.first),
@@ -146,8 +155,6 @@ void send_sdk_inspect(ContentBudget &budget, const T &value,
       send_sdk_inspect(budget, *value, depth);
   } else if constexpr (std::same_as<T, std::string>)
     budget.string(value);
-  else if constexpr (requires { value.serialized(); })
-    budget.string(value.serialized());
 }
 
 template <class T>
@@ -308,37 +315,30 @@ void send_sdk_envelope(const Parameters &parameters, const CallControl &control,
 
 template <class Parameters>
 auto send_encode_parameters(const Parameters &parameters,
-                            const SendCodec &codec, const ValueLimits &limits)
-    -> Json {
+                            const ValueLimits &limits) -> Json {
   limits.validate();
   ContentBudget borrowed(limits);
   send_sdk_inspect(borrowed, parameters, 0);
-  codec.validate(parameters.target);
-  const auto parts = codec.unpack(parameters.target.id);
-  if (parts.components.size() != 1 ||
-      (parts.kind != "private" && parts.kind != "group"))
-    invalid_content();
+  const auto &target =
+      obcx::onebot11::bot::detail::conversation_id(parameters.target);
+  const auto type_name = obcx::onebot11::bot::detail::native_kind(target);
+  const bool private_chat =
+      target.kind == bot_model::OneBotConversationId::Kind::Private;
   if constexpr (std::same_as<Parameters, SendPrivateMsgParameters>) {
-    if (parts.kind != "private")
+    if (!private_chat)
       invalid_content();
   } else if constexpr (std::same_as<Parameters, SendGroupMsgParameters>) {
-    if (parts.kind != "group")
+    if (private_chat)
       invalid_content();
   } else if (parameters.message_type) {
     const auto type = *parameters.message_type;
     if ((type != SendMessageType::Private && type != SendMessageType::Group) ||
-        (type == SendMessageType::Private) != (parts.kind == "private"))
+        (type == SendMessageType::Private) != private_chat)
       invalid_content();
   }
-  std::int64_t id;
-  const auto &text = parts.components[0];
-  const auto [end, ec] =
-      std::from_chars(text.data(), text.data() + text.size(), id);
-  if (ec != std::errc{} || end != text.data() + text.size() || id <= 0)
-    invalid_content();
   ContentBudget native(limits);
   native.node(0);
-  native.string(parts.kind == "private" ? "user_id" : "group_id");
+  native.string(private_chat ? "user_id" : "group_id");
   native.node(1);
   native.string("message");
   native.string("auto_escape");
@@ -346,20 +346,20 @@ auto send_encode_parameters(const Parameters &parameters,
   if constexpr (std::same_as<Parameters, SendMsgParameters>) {
     if (parameters.message_type) {
       native.string("message_type");
-      native.string_value(parts.kind, 1);
+      native.string_value(type_name, 1);
     }
   }
   auto content =
-      encode_composition(parameters.message, parameters.target, codec, native);
+      encode_composition(parameters.message, parameters.target, native);
   if (content.message.is_string() &&
       parameters.auto_escape != content.auto_escape)
     invalid_content();
-  Json out{{parts.kind == "private" ? "user_id" : "group_id", id},
+  Json out{{private_chat ? "user_id" : "group_id", target.id},
            {"auto_escape", parameters.auto_escape},
            {"message", std::move(content.message)}};
   if constexpr (std::same_as<Parameters, SendMsgParameters>)
     if (parameters.message_type)
-      out["message_type"] = parts.kind;
+      out["message_type"] = type_name;
   ContentBudget output(limits);
   send_wire_inspect(output, out, 0);
   return out;
@@ -367,70 +367,51 @@ auto send_encode_parameters(const Parameters &parameters,
 
 auto send_decode_data(const Json &data,
                       const bot_model::ConversationRef &target,
-                      const SendCodec &codec, const ValueLimits &limits)
-    -> SendMessageData {
+                      const ValueLimits &limits) -> SendMessageData {
   limits.validate();
   ContentBudget budget(limits);
   send_wire_inspect(budget, data, 0);
   if (!data.is_object())
     invalid_content();
   const auto id = dd::bot_decode<std::int32_t>(data.at("message_id"));
-  // Reserve the exact genuine opaque spelling before its retained copy.
-  // NativeReferenceCodec uses three length-prefixed fields, hex encoded.
-  char digits[12];
-  const auto [end, error] = std::to_chars(digits, digits + sizeof(digits), id);
-  if (error != std::errc{})
-    invalid_content();
-  const std::string_view number(digits, end);
   budget.node(0);
   budget.node(1);
   budget.node(1);
   inspect_reference(budget, target, 2);
   budget.node(2);
-  std::size_t opaque_length = 0;
-  budget.string_part(opaque_length,
-                     std::string_view("obcx1:message:").size() +
-                         2 * (12 + target.installation.surface.value().size() +
-                              std::string_view("message").size() +
-                              number.size()));
-  codec.validate(target);
-  SendMessageData result{id,
-                         {target, codec.make<bot_model::MessageId>(
-                                      "message", {std::string(number)})}};
-  validate_send_result(result, target, codec, limits);
+  obcx::onebot11::bot::detail::validate_onebot(target);
+  SendMessageData result{id, {target, bot_model::OneBotMessageId{id}}};
+  validate_send_result(result, target, limits);
   return result;
 }
 } // namespace
 
 void validate_send_result(const SendMessageData &result,
                           const bot_model::ConversationRef &target,
-                          const SendCodec &codec, const ValueLimits &limits) {
+                          const ValueLimits &limits) {
   limits.validate();
   ContentBudget budget(limits);
   budget.node(0);
   budget.node(1);
   budget.node(1);
   inspect_reference(budget, result.message.conversation, 2);
-  budget.string_value(result.message.id.serialized(), 2);
+  budget.node(2);
   if (result.message.conversation != target)
     invalid_content();
-  codec.validate(result.message);
-  const auto parts = codec.unpack(result.message.id);
-  if (parts.kind != "message" || parts.components.size() != 1 ||
-      parts.components[0] != std::to_string(result.message_id))
+  obcx::onebot11::bot::detail::validate_onebot(result.message);
+  if (std::get<bot_model::OneBotMessageId>(result.message.id).id !=
+      result.message_id)
     invalid_content();
 }
 
 auto encode_send_private_msg(const SendPrivateMsgParameters &parameters,
-                             const SendCodec &codec, const ValueLimits &limits)
-    -> Json {
-  return send_encode_parameters(parameters, codec, limits);
+                             const ValueLimits &limits) -> Json {
+  return send_encode_parameters(parameters, limits);
 }
 auto decode_send_private_msg(const Json &data,
                              const SendPrivateMsgParameters &parameters,
-                             const SendCodec &codec, const ValueLimits &limits)
-    -> SendMessageData {
-  return send_decode_data(data, parameters.target, codec, limits);
+                             const ValueLimits &limits) -> SendMessageData {
+  return send_decode_data(data, parameters.target, limits);
 }
 auto send_sdk_encode(const SendPrivateMsgParameters &parameters,
                      const ValueLimits &limits) -> Json {
@@ -451,15 +432,13 @@ auto send_sdk_decode_send_private_msg(const Json &wire,
 }
 
 auto encode_send_group_msg(const SendGroupMsgParameters &parameters,
-                           const SendCodec &codec, const ValueLimits &limits)
-    -> Json {
-  return send_encode_parameters(parameters, codec, limits);
+                           const ValueLimits &limits) -> Json {
+  return send_encode_parameters(parameters, limits);
 }
 auto decode_send_group_msg(const Json &data,
                            const SendGroupMsgParameters &parameters,
-                           const SendCodec &codec, const ValueLimits &limits)
-    -> SendMessageData {
-  return send_decode_data(data, parameters.target, codec, limits);
+                           const ValueLimits &limits) -> SendMessageData {
+  return send_decode_data(data, parameters.target, limits);
 }
 auto send_sdk_encode(const SendGroupMsgParameters &parameters,
                      const ValueLimits &limits) -> Json {
@@ -479,14 +458,12 @@ auto send_sdk_decode_send_group_msg(const Json &wire, const ValueLimits &limits)
 }
 
 auto encode_send_msg(const SendMsgParameters &parameters,
-                     const SendCodec &codec, const ValueLimits &limits)
-    -> Json {
-  return send_encode_parameters(parameters, codec, limits);
+                     const ValueLimits &limits) -> Json {
+  return send_encode_parameters(parameters, limits);
 }
 auto decode_send_msg(const Json &data, const SendMsgParameters &parameters,
-                     const SendCodec &codec, const ValueLimits &limits)
-    -> SendMessageData {
-  return send_decode_data(data, parameters.target, codec, limits);
+                     const ValueLimits &limits) -> SendMessageData {
+  return send_decode_data(data, parameters.target, limits);
 }
 auto send_sdk_encode(const SendMsgParameters &parameters,
                      const ValueLimits &limits) -> Json {

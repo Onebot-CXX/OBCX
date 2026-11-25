@@ -55,7 +55,7 @@ public:
         },
         result_.outcome);
     for (const auto &output : outputs)
-      confirmed_.insert(output.message.id.serialized());
+      confirmed_.insert(output.message.id);
   }
   void typed(const Result *original) {
     if (!original)
@@ -151,7 +151,7 @@ private:
   bool confirmed(const d::MessageRef &message) const {
     message.validate();
     return message.conversation == request_.target &&
-           confirmed_.contains(message.id.serialized());
+           confirmed_.contains(message.id);
   }
   void retain_forward(const QqForwardRef &forward) {
     forward.validate();
@@ -163,27 +163,14 @@ private:
     result_.forward = forward;
   }
   void retain_entry(const ForwardOutputDetails &entry) {
-    const auto &conversation = entry.message.conversation;
-    const auto &installation = conversation.installation;
-    // Check declared wire field lengths without decoding/semantic validation.
-    // ADL MessageRef encoding validates first, so it cannot account for
-    // rejected typed keys. Inspect their bounded raw spelling before any such
-    // rejection.
-    if (installation.installation_id.size() > 256 ||
-        installation.surface.value().size() > 128 ||
-        conversation.id.serialized().size() > 4096 ||
-        entry.message.id.serialized().size() > 4096)
+    const auto &installation = entry.message.conversation.installation;
+    if (installation.installation_id.size() > 256)
       throw std::invalid_argument("oversized forward provenance key");
-    const d::Json key = {{"conversation",
-                          {{"installation",
-                            {{"installation_id", installation.installation_id},
-                             {"surface", installation.surface.value()}}},
-                           {"id", conversation.id.serialized()}}},
-                         {"id", entry.message.id.serialized()}};
-    budget_.inspect_optional(nodes_slot(), key);
+    budget_.inspect_optional(nodes_slot(),
+                             d::detail::bot_encode(entry.message));
     if (!confirmed(entry.message))
       throw std::invalid_argument("unconfirmed forward provenance");
-    const auto found = seen_.find(entry.message.id.serialized());
+    const auto found = seen_.find(entry.message.id);
     if (found != seen_.end()) {
       result_.output_details[found->second].node_indices.reset();
       corrupt_ = true;
@@ -213,16 +200,16 @@ private:
     if (association)
       value.node_indices = entry.node_indices;
     result_.output_details.push_back(std::move(value));
-    seen_.emplace(result_.output_details.back().message.id.serialized(),
+    seen_.emplace(result_.output_details.back().message.id,
                   result_.output_details.size() - 1);
   }
   const Request &request_;
   Result &result_;
   const d::SendOutcomeEnvelope &allowance_;
   d::SendOutcomeEnvelopeBudget budget_;
-  std::set<std::string_view> confirmed_;
+  std::set<d::MessageId> confirmed_;
   // Own keys so optional-vector relocation cannot invalidate the index.
-  std::map<std::string, std::size_t> seen_;
+  std::map<d::MessageId, std::size_t> seen_;
   bool corrupt_ = false;
   bool exhausted_ = false;
 };

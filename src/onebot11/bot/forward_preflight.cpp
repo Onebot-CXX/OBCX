@@ -1,21 +1,18 @@
+#include "native_refs.hpp"
 #include "onebot11/bot/group_forward.hpp"
-#include "onebot11/bot/platform_adapter.hpp"
 
 namespace obcx::onebot11::bot {
 namespace detail {
 auto forward_group_width(const ConversationRef &target) -> std::size_t {
-  const QqNativeReferenceCodec codec;
-  codec.validate(target);
-  const auto parts = codec.unpack(target.id);
-  if (parts.kind != "group")
+  const auto &id = conversation_id(target);
+  if (id.kind != obcx::bot::OneBotConversationId::Kind::Group)
     throw std::invalid_argument("QQ forward requires a group conversation");
-  return parts.components.front().size();
+  return std::to_string(id.id).size();
 }
 
 auto forward_user_width(const UserRef &user) -> std::size_t {
-  const QqNativeReferenceCodec codec;
-  codec.validate(user);
-  return codec.unpack(user.id).components.front().size();
+  validate_onebot(user);
+  return std::to_string(std::get<obcx::bot::OneBotUserId>(user.id).id).size();
 }
 } // namespace detail
 

@@ -16,6 +16,7 @@ namespace obcx::telegram::bot {
 namespace d = obcx::bot;
 namespace asio = boost::asio;
 namespace {
+using MediaKind = d::TelegramMediaId::Kind;
 // Fixed prepared-media payload ceiling, not a configuration default. This
 // bounds multipart/HTTP copy amplification; the wire ceiling is independent.
 constexpr std::size_t media_bound = 16U * 1024U * 1024U;
@@ -25,8 +26,8 @@ public:
       : std::invalid_argument(message), code(code) {}
   d::BotOperationErrorCode code;
 };
-std::size_t item_bound(std::string_view kind) {
-  return kind == "photo" ? 10U * 1024U * 1024U : media_bound;
+std::size_t item_bound(bool photo) {
+  return photo ? 10U * 1024U * 1024U : media_bound;
 }
 std::string too_large(std::string_view what, std::uint64_t size,
                       std::uint64_t limit) {
@@ -66,16 +67,27 @@ struct Plan {
   // An absent source size reserves nothing, but is measured before any send.
   std::size_t bytes{};
 };
-std::string media_type(const d::MessageBlock &b) {
+struct MediaType {
+  const char *field;
+  MediaKind kind;
+};
+MediaType media_type(const d::MessageBlock &b) {
   if (std::holds_alternative<d::Image>(b))
-    return "photo";
+    return {"photo", MediaKind::Photo};
   if (std::holds_alternative<d::Animation>(b))
-    return "animation";
+    return {"animation", MediaKind::Animation};
   if (std::holds_alternative<d::Video>(b))
-    return "video";
+    return {"video", MediaKind::Video};
   if (auto a = std::get_if<d::Audio>(&b))
-    return a->kind == d::AudioKind::Voice ? "voice" : "audio";
-  return "document";
+    return a->kind == d::AudioKind::Voice
+               ? MediaType{"voice", MediaKind::Voice}
+               : MediaType{"audio", MediaKind::Audio};
+  return {"document", MediaKind::Document};
+}
+std::string mention_user_id(const d::UserRef &user) {
+  user.validate();
+  validate_installation(user.installation);
+  return std::to_string(std::get<d::TelegramUserId>(user.id).id);
 }
 void validate_upload_data(std::string_view data) {
   // Encoding support is decided by Telegram, not a local MIME/magic allowlist.
@@ -86,22 +98,22 @@ void validate_upload_data(std::string_view data) {
     throw std::invalid_argument("multipart delimiter collision");
 }
 Plan plan(const d::SendMessageRequest &r, bool upload, bool file_read) {
-  d::binding::validate_native_request(reference_codec(), r);
+  r.validate();
+  validate_installation(r.target.installation);
   if (r.body.size() > r.limits.maximum_messages ||
       (r.delivery == d::DeliveryPolicy::SingleMessageOnly &&
        r.body.size() != 1))
     throw std::invalid_argument(
         "Telegram body requires more physical messages than permitted");
-  auto target = reference_codec().unpack(r.target.id);
+  const auto &target = std::get<d::TelegramConversationId>(r.target.id);
   Plan p;
   for (std::size_t index = 0; index < r.body.size();) {
-    Step step{.parameters = {{"chat_id", target.components[0]}}};
-    if (target.kind == "topic")
-      step.parameters["message_thread_id"] = std::stoll(target.components[1]);
+    Step step{.parameters = {{"chat_id", std::to_string(target.chat_id)}}};
+    if (target.topic_id)
+      step.parameters["message_thread_id"] = *target.topic_id;
     if (index == 0 && r.reply_to)
       step.parameters["reply_parameters"] = {
-          {"message_id",
-           std::stoll(reference_codec().unpack(r.reply_to->id).components[0])}};
+          {"message_id", std::get<d::TelegramMessageId>(r.reply_to->id).id}};
     if (const auto *text = std::get_if<d::RichText>(&r.body[index])) {
       auto t = native_text(*text, 4096);
       if (t.text.empty())
@@ -127,7 +139,8 @@ Plan plan(const d::SendMessageRequest &r, bool upload, bool file_read) {
       for (std::size_t n = 0; n < count; ++n) {
         const auto bi = index + n;
         const auto &block = r.body[bi];
-        const auto type = media_type(block);
+        const auto [field_name, native_kind] = media_type(block);
+        const std::string type{field_name};
         d::Json item{{"type", type}};
         std::visit(
             [&](const auto &b) {
@@ -140,18 +153,19 @@ Plan plan(const d::SendMessageRequest &r, bool upload, bool file_read) {
                     [&](const auto &source) {
                       using S = std::decay_t<decltype(source)>;
                       if constexpr (std::same_as<S, d::MediaRef>) {
-                        const auto parts = reference_codec().unpack(source.id);
+                        const auto &native =
+                            std::get<d::TelegramMediaId>(source.id);
                         if (type == "document")
                           throw PreflightError(
                               d::BotOperationErrorCode::UnsupportedAction,
                               "Telegram document reference cannot guarantee "
                               "requested filename; use owned bytes");
-                        if (parts.kind != type)
+                        if (native.kind != native_kind)
                           throw PreflightError(
                               d::BotOperationErrorCode::UnsupportedAction,
                               "Telegram media reference format cannot be "
                               "reinterpreted");
-                        item["media"] = parts.components[0];
+                        item["media"] = native.file_id;
                         p.references.push_back(source);
                       } else if constexpr (std::same_as<S, d::BytesSource> ||
                                            std::same_as<S, d::HttpSource> ||
@@ -178,9 +192,9 @@ Plan plan(const d::SendMessageRequest &r, bool upload, bool file_read) {
                         if (size) {
                           if (*size == 0)
                             throw std::invalid_argument("empty Telegram media");
-                          const auto item_limit =
-                              std::min(r.limits.maximum_media_item_bytes,
-                                       item_bound(type));
+                          const auto item_limit = std::min(
+                              r.limits.maximum_media_item_bytes,
+                              item_bound(native_kind == MediaKind::Photo));
                           const auto total_limit = std::min(
                               r.limits.maximum_media_total_bytes, media_bound);
                           if (*size > item_limit)
@@ -288,7 +302,7 @@ struct Execution {
   }
   d::detail::BotWireBudget evidence;
   d::detail::BotWireBudget recovery_work;
-  std::set<std::string> seen;
+  std::set<d::TelegramMessageId> seen;
   std::vector<d::SendOutputDetails> confirmed;
   std::optional<d::BotOperationError> error;
   bool in_flight{};
@@ -322,13 +336,12 @@ bool retain_send_evidence(const d::ConversationRef &target,
         return;
       try {
         authors->native_author(message,
-                               native_sender(target.installation, candidate),
-                               reference_codec());
+                               native_sender(target.installation, candidate));
       } catch (...) {
         // A malformed selected sender_chat is unknown, not from/self fallback.
       }
     };
-    if (state.seen.contains(message.id.serialized())) {
+    if (state.seen.contains(std::get<d::TelegramMessageId>(message.id))) {
       collect_author(); // Still compare duplicate native authors, not just IDs.
       return false;
     }
@@ -340,7 +353,7 @@ bool retain_send_evidence(const d::ConversationRef &target,
     state.confirmed.push_back(std::move(detail));
     state.evidence = charge;
     collect_author();
-    state.seen.insert(message.id.serialized());
+    state.seen.insert(std::get<d::TelegramMessageId>(message.id));
 
     // Match native_media's selected field, bounding borrowed work before it
     // constructs owned metadata. Captions and unrelated fields are not copied.
@@ -411,8 +424,8 @@ asio::awaitable<void> run(const d::SendMessageRequest &r,
     // closed during preparation, before any message-producing request.
     for (const auto &ref : p.references) {
       check();
-      auto parts = reference_codec().unpack(ref.id);
-      d::Json params{{"method", "getFile"}, {"file_id", parts.components[0]}};
+      const auto &native = std::get<d::TelegramMediaId>(ref.id);
+      d::Json params{{"method", "getFile"}, {"file_id", native.file_id}};
       auto parsed = parse_telegram_operation_response(
           co_await transport.send_action(params.dump(), 0), false);
       if (!parsed.ok()) {
@@ -420,13 +433,13 @@ asio::awaitable<void> run(const d::SendMessageRequest &r,
         co_return;
       }
       const auto &file = parsed.value.value();
-      if (file.at("file_id") != parts.components[0])
+      if (file.at("file_id") != native.file_id)
         throw std::invalid_argument("Telegram getFile identity mismatch");
       auto bytes =
           d::detail::bounded_unsigned(file.at("file_size"), UINT64_MAX);
       if (bytes == 0 ||
           bytes > std::min(r.limits.maximum_media_item_bytes,
-                           item_bound(parts.kind)) ||
+                           item_bound(native.kind == MediaKind::Photo)) ||
           bytes > std::min(media_bound, r.limits.maximum_media_total_bytes) -
                       p.bytes)
         throw PreflightError(d::BotOperationErrorCode::MediaTooLarge,
@@ -452,10 +465,11 @@ asio::awaitable<void> run(const d::SendMessageRequest &r,
       auto retained_bytes = p.bytes;
       if (metadata.size_bytes)
         retained_bytes -= *metadata.size_bytes;
-      const auto maximum = std::min(
-          std::min(r.limits.maximum_media_item_bytes, item_bound(file.type)),
-          std::min(r.limits.maximum_media_total_bytes, media_bound) -
-              retained_bytes);
+      const auto maximum =
+          std::min(std::min(r.limits.maximum_media_item_bytes,
+                            item_bound(file.type == "photo")),
+                   std::min(r.limits.maximum_media_total_bytes, media_bound) -
+                       retained_bytes);
       if (!maximum)
         throw PreflightError(
             d::BotOperationErrorCode::MediaTooLarge,
@@ -585,7 +599,7 @@ asio::awaitable<void> run(const d::SendMessageRequest &r,
                       mismatched("text " + text_difference(returned, sent));
                   }
                 } else {
-                  const auto kind = media_type(block);
+                  const auto kind = media_type(block).field;
                   if (!native.contains(kind)) {
                     std::string returned = "an unrecognized type";
                     for (const auto key :
@@ -733,7 +747,7 @@ NativeText native_text(const d::RichText &rich, std::size_t maximum_units) {
       offset += size;
     } else {
       auto &mention = std::get<d::Mention>(part);
-      auto user = reference_codec().unpack(mention.user.id).components[0];
+      auto user = mention_user_id(mention.user);
       // Text-link mentions do not require a fabricated provider User profile.
       std::string label = "@" + user;
       out.entities.push_back({{"type", "text_link"},
@@ -758,9 +772,7 @@ NativeText native_formatted_text(const FormattedText &rich,
           using V = std::decay_t<decltype(value)>;
           value.validate();
           if constexpr (std::same_as<V, d::Mention>) {
-            reference_codec().validate(value.user);
-            const auto id =
-                reference_codec().unpack(value.user.id).components[0];
+            const auto id = mention_user_id(value.user);
             const std::string label = "@" + id;
             if (label.size() > maximum_units - offset)
               throw std::invalid_argument("Telegram text exceeds native limit");
@@ -822,12 +834,6 @@ d::ConversationCapabilities bot_capabilities(const d::ConversationRef &c,
   for (auto kind :
        {d::MediaKind::Image, d::MediaKind::Animation, d::MediaKind::Video,
         d::MediaKind::Audio, d::MediaKind::Voice, d::MediaKind::File}) {
-    auto type = kind == d::MediaKind::Image       ? "photo"
-                : kind == d::MediaKind::Animation ? "animation"
-                : kind == d::MediaKind::Video     ? "video"
-                : kind == d::MediaKind::Audio     ? "audio"
-                : kind == d::MediaKind::Voice     ? "voice"
-                                                  : "document";
     // Acquired HTTP/local bytes use the same bounded upload combinations.
     for (auto source :
          {d::MediaSourceKind::Reference, d::MediaSourceKind::Bytes,
@@ -839,7 +845,8 @@ d::ConversationCapabilities bot_capabilities(const d::ConversationRef &c,
       if (source == d::MediaSourceKind::Reference && kind == d::MediaKind::File)
         continue;
       // No SDK-imposed encoding list; provider acceptance remains dynamic.
-      out.media.push_back({kind, source, std::nullopt, true, item_bound(type),
+      out.media.push_back({kind, source, std::nullopt, true,
+                           item_bound(kind == d::MediaKind::Image),
                            std::nullopt, std::nullopt});
     }
   }

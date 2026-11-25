@@ -1,8 +1,9 @@
 #include "onebot11/bot/platform_adapter.hpp"
+#include "core/bot/reply_evidence.hpp"
+#include "native_refs.hpp"
 #include "onebot11/adapter/message_converter.hpp"
 #include "onebot11/adapter/native_fields.hpp"
 #include "qq_face_catalog.hpp"
-#include "received_media.hpp"
 #include <charconv>
 #include <limits>
 
@@ -31,12 +32,6 @@ std::string field(const bot_model::Json &value, std::string_view key,
     return std::to_string(v.get<std::int64_t>());
   throw std::invalid_argument("invalid QQ identity field");
 }
-void locator(std::string_view s) {
-  bot_model::detail::validate_identifier(s, "QQ native media locator", 512);
-  if (s == "." || s == ".." ||
-      s.find_first_of("/\\:?#&=%") != std::string_view::npos)
-    throw std::invalid_argument("QQ media locator cannot be a path or URL");
-}
 auto canonical_face_id(std::string_view id) -> std::string_view {
   if (id.empty() || id.size() > 20 ||
       !std::ranges::all_of(id, [](char c) { return c >= '0' && c <= '9'; }))
@@ -46,8 +41,7 @@ auto canonical_face_id(std::string_view id) -> std::string_view {
                                          : id.substr(first);
 }
 
-auto normalize_face(const QqNativeReferenceCodec &codec,
-                    const bot_model::BotInstallationRef &installation,
+auto normalize_face(const bot_model::BotInstallationRef &installation,
                     const bot_model::Json &data) -> bot_model::ReceivedBlock {
   std::string_view text;
   if (const auto label = data.find("text");
@@ -85,10 +79,10 @@ auto normalize_face(const QqNativeReferenceCodec &codec,
       metadata.size_bytes = asset->bytes.size();
       return bot_model::ReceivedMedia{
           {installation,
-           codec.make<bot_model::MediaId>(
-               asset->animated ? detail::catalog_face_gif_kind
-                               : detail::catalog_face_media_kind,
-               {installation.installation_id, std::string(catalog_id)})},
+           bot_model::OneBotMediaId{bot_model::OneBotCatalogFaceMediaId{
+               asset->animated, installation.installation_id,
+               static_cast<std::uint32_t>(
+                   detail::parse_native_id(catalog_id))}}},
           bot_model::MediaKind::Image,
           std::move(metadata),
           std::nullopt,
@@ -203,111 +197,19 @@ auto QqPlatformAdapter::attachment_metadata(std::string_view type,
   throw std::invalid_argument("unsupported QQ attachment metadata kind");
 }
 
-auto QqNativeReferenceCodec::surface() const -> bot_model::SurfaceId {
-  return bot_model::SurfaceId{"onebot11.qq"};
-}
-void QqNativeReferenceCodec::validate_native(
-    std::string_view tag, std::string_view kind,
-    std::span<const std::string> c) const {
-  if (tag == "conversation" && (kind == "group" || kind == "private") &&
-      c.size() == 1) {
-    decimal(c[0], true);
-    return;
-  }
-  if (tag == "user" && kind == "user" && c.size() == 1) {
-    decimal(c[0], true);
-    return;
-  }
-  if (tag == "message" && kind == "message" && c.size() == 1) {
-    decimal(c[0], false);
-    return;
-  }
-  if (tag == "media" && detail::is_received_media_kind(kind) && c.size() == 1) {
-    detail::validate_received_media_token(c[0]);
-    return;
-  }
-  if (tag == "media" &&
-      (kind == detail::catalog_face_media_kind ||
-       kind == detail::catalog_face_gif_kind) &&
-      c.size() == 2) {
-    bot_model::BotInstallationRef{c[0], surface()}.validate();
-    const auto canonical = canonical_face_id(c[1]);
-    if (canonical.empty() || canonical != c[1])
-      throw std::invalid_argument("noncanonical QQ catalog face identifier");
-    return;
-  }
-  if (tag == "media" &&
-      (kind == "forward-image" || kind == "forward-video" ||
-       kind == "forward-record" || kind == "forward-file" ||
-       kind == "forward-file-id") &&
-      c.size() == 7) {
-    if (c[0] != "group" && c[0] != "private")
-      throw std::invalid_argument("invalid QQ forward media scope");
-    decimal(c[1], true);
-    decimal(c[2], false);
-    locator(c[3]);
-    decimal(c[4], false);
-    decimal(c[5], false);
-    if (c[4].front() == '-' || c[5].front() == '-')
-      throw std::invalid_argument("negative QQ forward index");
-    if (kind == "forward-file-id") {
-      bot_model::detail::validate_identifier(c[6], "QQ file identifier", 1024);
-      bot_model::detail::validate_utf8(c[6]);
-      if (c[6].find("://") != std::string_view::npos || c[6].starts_with("//"))
-        throw std::invalid_argument("QQ file identifier is not a URL");
-    } else {
-      locator(c[6]);
-    }
-    return;
-  }
-  if (tag == "media" &&
-      (kind == "image" || kind == "video" || kind == "record" ||
-       kind == "file" || kind == "file-id") &&
-      c.size() == 5) {
-    if (c[0] != "group" && c[0] != "private")
-      throw std::invalid_argument("invalid QQ media scope");
-    decimal(c[1], true);
-    decimal(c[2], false);
-    decimal(c[3], false);
-    if (c[3].front() == '-')
-      throw std::invalid_argument("negative QQ attachment index");
-    if (kind == "file-id") {
-      // Unlike legacy "file" locators, this kind is minted only from an
-      // explicit provider file_id. A slash in that ID is not an OS path.
-      bot_model::detail::validate_identifier(c[4], "QQ file identifier", 1024);
-      bot_model::detail::validate_utf8(c[4]);
-      if (c[4].find("://") != std::string_view::npos || c[4].starts_with("//"))
-        throw std::invalid_argument("QQ file identifier is not a URL");
-    } else {
-      locator(c[4]);
-    }
-    return;
-  }
-  throw std::invalid_argument("unsupported QQ native reference vocabulary");
-}
-auto QqNativeReferenceCodec::normalize_username(std::string_view username) const
-    -> std::string {
-  // QQ account identity is numeric. A display name is never a username.
-  decimal(username, true);
-  return std::string(username);
-}
-auto QqPlatformAdapter::codec() const -> const QqNativeReferenceCodec & {
-  return codec_;
-}
 auto QqPlatformAdapter::observed_self(const bot_model::BotInstallationRef &i,
                                       const common::MessageEvent &event) const
     -> std::optional<bot_model::UserRef> {
-  codec_.validate(i);
+  detail::validate_onebot(i);
   if (event.self_id.empty())
     return std::nullopt;
-  return bot_model::UserRef{
-      i, codec_.make<bot_model::UserId>("user", {event.self_id})};
+  return bot_model::UserRef{i, detail::parse_user_id(event.self_id)};
 }
 auto QqPlatformAdapter::configured_conversation(
     const bot_model::BotInstallationRef &installation,
     const bot_model::ConfiguredConversation &target) const
     -> bot_model::ConversationRef {
-  codec_.validate(installation);
+  detail::validate_onebot(installation);
   target.validate();
   if (target.topic ||
       target.kind == bot_model::ConfiguredConversationKind::Channel)
@@ -315,14 +217,13 @@ auto QqPlatformAdapter::configured_conversation(
   const auto kind = target.kind == bot_model::ConfiguredConversationKind::Group
                         ? "group"
                         : "private";
-  return {installation,
-          codec_.make<bot_model::ConversationId>(kind, {target.native_id})};
+  return {installation, detail::parse_conversation_id(kind, target.native_id)};
 }
 auto QqPlatformAdapter::normalize_deleted_notice(
     const bot_model::BotInstallationRef &installation,
     const common::NoticeEvent &event, bot_model::TimePoint received_at) const
     -> std::optional<bot_model::MessageDeleted> {
-  codec_.validate(installation);
+  detail::validate_onebot(installation);
   if (event.notice_type != "group_recall" &&
       event.notice_type != "friend_recall")
     return std::nullopt;
@@ -341,9 +242,9 @@ auto QqPlatformAdapter::normalize_deleted_notice(
   // The notice supplies the exact group or friend. Never derive private scope
   // from a message author, cached self, or a global message-id lookup.
   bot_model::MessageDeleted result{
-      {{installation, codec_.make<bot_model::ConversationId>(
-                          group ? "group" : "private", {peer})},
-       codec_.make<bot_model::MessageId>("message", {message_id})},
+      {{installation,
+        detail::parse_conversation_id(group ? "group" : "private", peer)},
+       bot_model::OneBotMessageId{detail::parse_native_id(message_id)}},
       received_at};
   result.validate();
   return result;
@@ -366,7 +267,7 @@ auto QqPlatformAdapter::normalize_with_positions(
   if (event.message.size() > bot_model::detail::bot_maximum_items)
     throw std::invalid_argument("QQ content count exceeds bound");
   positions.reserve(event.message.size());
-  codec_.validate(i);
+  detail::validate_onebot(i);
   adapter::onebot11::validate_event_identities(event.data);
   std::string address;
   if (event.message_type == "group" && event.group_id && !event.guild_id &&
@@ -378,14 +279,12 @@ auto QqPlatformAdapter::normalize_with_positions(
   else
     throw std::invalid_argument("ambiguous QQ event scope");
   bot_model::MessageRef message{
-      {i,
-       codec_.make<bot_model::ConversationId>(event.message_type, {address})},
-      codec_.make<bot_model::MessageId>("message", {event.message_id})};
+      {i, detail::parse_conversation_id(event.message_type, address)},
+      bot_model::OneBotMessageId{detail::parse_native_id(event.message_id)}};
   bot_model::Sender sender = bot_model::UnknownSender{};
   if (!event.anonymous && !event.user_id.empty()) {
     try {
-      sender = bot_model::KnownUser{
-          {i, codec_.make<bot_model::UserId>("user", {event.user_id})}};
+      sender = bot_model::KnownUser{{i, detail::parse_user_id(event.user_id)}};
     } catch (const std::invalid_argument &) {
     }
   }
@@ -435,14 +334,14 @@ auto QqPlatformAdapter::normalize_with_positions(
         if (id == "all")
           append(bot_model::MentionEveryone{});
         else
-          append(bot_model::Mention{
-              {i, codec_.make<bot_model::UserId>("user", {id})}});
+          append(bot_model::Mention{{i, detail::parse_user_id(id)}});
         continue;
       }
       if (segment.type == "reply" && reply_count == 1 && !result.reply) {
         auto target = bot_model::MessageRef{
-            message.conversation, codec_.make<bot_model::MessageId>(
-                                      "message", {field(segment.data, "id")})};
+            message.conversation,
+            bot_model::OneBotMessageId{
+                detail::parse_native_id(field(segment.data, "id"))}};
         auto ref = bot_model::binding::EvidenceFactory::reply_ref(
             message, target, std::string(observation));
         result.reply = bot_model::binding::EvidenceFactory::reply_info(
@@ -454,7 +353,7 @@ auto QqPlatformAdapter::normalize_with_positions(
       if (content == MessageContent::Inbound && segment.type == "face") {
         // Keep each face in its own block even when projected as text, so
         // its original observation is attached to exactly that face.
-        result.body.emplace_back(normalize_face(codec_, i, segment.data));
+        result.body.emplace_back(normalize_face(i, segment.data));
         continue;
       }
       if (segment.type == "image" || segment.type == "video" ||
@@ -474,11 +373,19 @@ auto QqPlatformAdapter::normalize_with_positions(
                     : segment.type == "record" ? bot_model::MediaKind::Voice
                                                : bot_model::MediaKind::File;
         // A provider filename is a locator, not evidence of content identity.
+        using Attachment = bot_model::OneBotAttachmentKind;
+        bot_model::OneBotAttachmentMediaId attachment{
+            file_id_present            ? Attachment::FileId
+            : segment.type == "image"  ? Attachment::Image
+            : segment.type == "video"  ? Attachment::Video
+            : segment.type == "record" ? Attachment::Record
+                                       : Attachment::File,
+            std::get<bot_model::OneBotConversationId>(message.conversation.id),
+            std::get<bot_model::OneBotMessageId>(message.id).id,
+            static_cast<std::uint32_t>(index), file};
+        attachment.validate();
         result.body.emplace_back(bot_model::ReceivedMedia{
-            {i, codec_.make<bot_model::MediaId>(
-                    file_id_present ? "file-id" : segment.type,
-                    {event.message_type, address, event.message_id,
-                     std::to_string(index), file})},
+            {i, bot_model::OneBotMediaId{std::move(attachment)}},
             kind,
             std::move(metadata),
             std::nullopt,
@@ -499,7 +406,7 @@ auto QqPlatformAdapter::normalize_with_positions(
         std::nullopt});
   }
   capture_observations(event, result, positions);
-  bot_model::binding::validate_native_event(codec_, result);
+  result.validate();
   return result;
 }
 } // namespace obcx::onebot11::bot

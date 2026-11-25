@@ -1024,7 +1024,7 @@ auto RuntimeGenerationBuilder::build(RuntimeGenerationBuildRequest request)
       const auto available =
           generation->bot_installation_directory_ != nullptr &&
           static_cast<bool>(generation->bot_installation_directory_->endpoint(
-              {.installation_id = identity, .surface = surface}));
+              {bot::platform_from_surface(surface), identity}));
       if (!available) {
         return failed("reload_bot_unavailable",
                       "configured live bot is unavailable: " + identity);

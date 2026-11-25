@@ -1,5 +1,7 @@
 #include "core/bot/operation_handler.hpp"
 #include "core/bot/operation_response_helpers.hpp"
+#include "core/bot/reply_evidence.hpp"
+#include "native_refs.hpp"
 #include "onebot11/bot/capability_ids.hpp"
 #include "onebot11/bot/diagnostics.hpp"
 #include "onebot11/bot/operation_component.hpp"
@@ -52,6 +54,7 @@ using operation_detail::provider_failure;
 
 namespace standard = obcx::onebot11::bot::standard;
 namespace standard_detail = standard::detail;
+namespace qq = onebot11::bot::detail;
 
 // A failed media read is not a malformed send request. Keep its typed error
 // through preparation without leaking native transport exception text.
@@ -607,7 +610,6 @@ template <StandardSendMessage Request>
 using SendMessageOutcome =
     standard::ExecutionOutcome<typename SendMessageOperation<Request>::Result>;
 template <StandardSendMessage Request> struct PreparedSendMessage {
-  std::shared_ptr<const PlatformAdapter> binding_owner;
   const Request request;
   std::shared_ptr<OneBot11TransportCapability> transport_owner;
   std::shared_ptr<SelfIdentityCache> identity_owner;
@@ -773,12 +775,9 @@ auto project_send_message_reply(const PreparedSendMessage<Request> &prepared,
         standard::AcceptedPending{prepared.mode, *disposition.provider_retcode},
         prepared.call->evidence()};
   }
-  // The original binding owner survives await; never decode with a new account
-  // or a codec borrowed from an Endpoint whose lifetime has ended.
   return {standard::Completed<typename SendMessageOperation<Request>::Result>{
               SendMessageOperation<Request>::decode(
-                  *data, prepared.request.parameters,
-                  prepared.binding_owner->codec(), prepared.values)},
+                  *data, prepared.request.parameters, prepared.values)},
           prepared.call->evidence()};
 }
 
@@ -909,7 +908,6 @@ template <OrdinaryQuery Request>
 using QueryOutcome =
     standard::ExecutionOutcome<typename QueryOperation<Request>::Result>;
 template <OrdinaryQuery Request> struct PreparedQuery {
-  std::shared_ptr<const PlatformAdapter> binding_owner;
   const Request request;
   std::shared_ptr<OneBot11TransportCapability> transport_owner;
   std::shared_ptr<SelfIdentityCache> identity_owner;
@@ -1070,12 +1068,9 @@ auto project_query_reply(const PreparedQuery<Request> &prepared,
         standard::AcceptedPending{prepared.mode, *disposition.provider_retcode},
         prepared.call->evidence()};
   }
-  // The original binding owner survives await; never decode with a new account
-  // or a codec borrowed from an Endpoint whose lifetime has ended.
   return {standard::Completed<typename QueryOperation<Request>::Result>{
               QueryOperation<Request>::decode(
-                  *data, prepared.request.parameters,
-                  prepared.binding_owner->codec(), prepared.values)},
+                  *data, prepared.request.parameters, prepared.values)},
           prepared.call->evidence()};
 }
 
@@ -1269,7 +1264,6 @@ template <OrdinaryService Request>
 using ServiceOutcome =
     standard::ExecutionOutcome<typename ServiceOperation<Request>::Result>;
 template <OrdinaryService Request> struct PreparedService {
-  std::shared_ptr<const PlatformAdapter> binding_owner;
   const Request request;
   std::shared_ptr<OneBot11TransportCapability> transport_owner;
   std::shared_ptr<SelfIdentityCache> identity_owner;
@@ -1432,8 +1426,6 @@ auto project_service_reply(const PreparedService<Request> &prepared,
         standard::AcceptedPending{prepared.mode, *disposition.provider_retcode},
         prepared.call->evidence()};
   }
-  // The original binding owner survives await; never decode with a new account
-  // or a codec borrowed from an Endpoint whose lifetime has ended.
   return {standard::Completed<typename ServiceOperation<Request>::Result>{
               ServiceOperation<Request>::decode(*data, prepared.values)},
           prepared.call->evidence()};
@@ -1522,7 +1514,6 @@ template <OrdinaryMedia Request>
 using MediaOutcome =
     standard::ExecutionOutcome<typename MediaOperation<Request>::Result>;
 template <OrdinaryMedia Request> struct PreparedMedia {
-  std::shared_ptr<const PlatformAdapter> binding_owner;
   const standard_detail::MediaResultContext context;
   std::shared_ptr<OneBot11TransportCapability> transport_owner;
   std::shared_ptr<SelfIdentityCache> identity_owner;
@@ -1683,8 +1674,6 @@ auto project_media_reply(const PreparedMedia<Request> &prepared,
         standard::AcceptedPending{prepared.mode, *disposition.provider_retcode},
         prepared.call->evidence()};
   }
-  // The original binding owner survives await; never decode with a new account
-  // or a codec borrowed from an Endpoint whose lifetime has ended.
   return {standard::Completed<typename MediaOperation<Request>::Result>{
               MediaOperation<Request>::decode(*data, prepared.context)},
           prepared.call->evidence()};
@@ -2186,8 +2175,8 @@ public:
   explicit Endpoint(std::string installation_id,
                     std::shared_ptr<const PlatformAdapter> binding,
                     std::chrono::milliseconds action_timeout)
-      : installation_{.installation_id = std::move(installation_id),
-                      .surface = bot::SurfaceId{"onebot11.qq"}},
+      : installation_{.platform = bot::Platform::OneBot11,
+                      .installation_id = std::move(installation_id)},
         binding_(std::move(binding)), action_timeout_(action_timeout) {
     installation_.validate();
   }
@@ -2205,7 +2194,7 @@ public:
     transport_ = std::move(transport);
     self_identity_ = std::move(self_identity);
     login_coordinator_ = std::make_shared<standard_detail::LoginCoordinator>(
-        self_identity_, binding_, installation_);
+        self_identity_, installation_);
     evidence_ = std::move(evidence);
     transport_->set_connection_callback(
         [weak = std::weak_ptr(self_identity_)](bool connected) {
@@ -2224,8 +2213,8 @@ public:
             binding_);
     if (!binding || received_media_)
       throw BotComponentRuntimeError("QQ live media requires one QQ binding");
-    auto store = std::make_shared<onebot11::bot::detail::ReceivedMediaStore>(
-        installation_, self_identity_, std::move(ingress), binding,
+    auto store = std::make_shared<qq::ReceivedMediaStore>(
+        installation_, self_identity_, std::move(ingress),
         bot::detail::bot_maximum_items, bot::detail::bot_maximum_bytes);
     operations.set_live_message_normalizer(
         [store, binding](
@@ -2385,8 +2374,8 @@ public:
         [&](const auto &value) -> std::string {
           using V = std::decay_t<decltype(value)>;
           if constexpr (std::same_as<V, bot::UserRef>) {
-            codec().validate(value);
-            return codec().unpack(value.id).components.front();
+            qq::validate_onebot(value);
+            return std::to_string(std::get<bot::OneBotUserId>(value.id).id);
           } else {
             return std::to_string(value.user_id);
           }
@@ -2415,8 +2404,7 @@ public:
     }
     try {
       const auto &document = parsed_value(parsed);
-      Result result{bot::UserRef{installation_,
-                                 codec().make<bot::UserId>("user", {*user_id})},
+      Result result{bot::UserRef{installation_, qq::parse_user_id(*user_id)},
                     optional_string(document, "nickname"),
                     optional_string(document, "sex"),
                     bot::detail::bot_decode<std::int64_t>(document.at("age"))};
@@ -2460,15 +2448,15 @@ public:
             },
             node);
       };
-      onebot11::bot::detail::ForwardPreflight envelope_budget(
-          request.target, request.limits, request.maximum_envelope_bytes,
-          onebot11::bot::detail::ForwardBudgetScope::WholeSend);
+      qq::ForwardPreflight envelope_budget(request.target, request.limits,
+                                           request.maximum_envelope_bytes,
+                                           qq::ForwardBudgetScope::WholeSend);
       for (const auto &node : request.nodes) {
         preflight_segments(request.target, body_of(node), std::nullopt,
                            request.limits);
         if (const auto *authored =
                 std::get_if<onebot11::bot::ForwardNode>(&node)) {
-          codec().validate(authored->author);
+          qq::validate_onebot(authored->author);
           envelope_budget.node(authored->author, authored->display_name,
                                authored->body);
         } else {
@@ -2490,7 +2478,8 @@ public:
         bot::Json data{{"content", std::move(content)}};
         if (const auto *authored =
                 std::get_if<onebot11::bot::ForwardNode>(&node)) {
-          data["uin"] = codec().unpack(authored->author.id).components[0];
+          data["uin"] = std::to_string(
+              std::get<bot::OneBotUserId>(authored->author.id).id);
           data["name"] = authored->display_name;
         }
         // The explicit authorless alternative emits neither name nor uin.
@@ -2520,7 +2509,7 @@ public:
       if (raw.is_object() && raw.contains("data") && raw["data"].is_object()) {
         if (auto id = verified_send_id(raw["data"], request.target)) {
           bot::MessageRef message{
-              request.target, codec().make<bot::MessageId>("message", {*id})};
+              request.target, bot::OneBotMessageId{qq::parse_native_id(*id)}};
           bot::detail::SendEvidenceRecovery recovery(request.target,
                                                      *reply_allowance);
           recovery.reference(message);
@@ -2585,14 +2574,15 @@ public:
   auto execute(const bot::GetMemberRequest &request)
       -> boost::asio::awaitable<bot::BotOperationResult<bot::MemberInfo>> {
     using Result = bot::MemberInfo;
-    const auto scope = codec().unpack(request.conversation.id);
-    if (scope.kind != "group")
+    const auto &scope = qq::conversation_id(request.conversation);
+    if (scope.kind != bot::OneBotConversationId::Kind::Group)
       co_return unavailable<Result>("QQ member lookup requires a group");
-    const auto user = codec().unpack(request.user.id).components[0];
+    const auto user =
+        std::to_string(std::get<bot::OneBotUserId>(request.user.id).id);
     const auto echo = next_echo();
     auto response = co_await transport().send_action(
-        protocol().serialize_get_chat_member_info_request(scope.components[0],
-                                                          user, false, echo),
+        protocol().serialize_get_chat_member_info_request(
+            std::to_string(scope.id), user, false, echo),
         echo);
     auto parsed = parse_onebot11_operation_response(response, false);
     if (!parsed.ok())
@@ -2600,7 +2590,7 @@ public:
     const auto &data = parsed_value(parsed);
     if (numeric_identity(data, "user_id") != user ||
         (data.contains("group_id") &&
-         numeric_identity(data, "group_id") != scope.components[0]))
+         numeric_identity(data, "group_id") != std::to_string(scope.id)))
       co_return malformed_read<Result>("QQ member scope mismatch");
     auto name = optional_string(data, "card");
     if (name.empty())
@@ -2673,8 +2663,9 @@ public:
     if (request.policy == bot::ReplyLookupPolicy::LocalOnly || local->author())
       co_return bot::BotOperationResult<Result>::success(*local);
     const auto target = request.reply.target();
-    const auto scope = codec().unpack(target.conversation.id);
-    const auto id = codec().unpack(target.id).components[0];
+    const auto &scope = qq::conversation_id(target.conversation);
+    const auto id =
+        std::to_string(std::get<bot::OneBotMessageId>(target.id).id);
     if (evidence_->generation() != epoch || !evidence_->admits(request.reply))
       co_return unavailable<Result>(
           "QQ reply evidence invalidated before lookup");
@@ -2691,25 +2682,25 @@ public:
       const auto &data = parsed_value(parsed);
       const auto actual_kind = optional_string(data, "message_type");
       if (numeric_identity(data, "message_id") != id ||
-          actual_kind != scope.kind)
+          actual_kind != qq::native_kind(scope))
         co_return malformed_read<Result>(
             "QQ reply target scope is missing or mismatched");
-      if (scope.kind == "group") {
-        if (numeric_identity(data, "group_id") != scope.components[0])
+      if (scope.kind == bot::OneBotConversationId::Kind::Group) {
+        if (numeric_identity(data, "group_id") != std::to_string(scope.id))
           co_return malformed_read<Result>("QQ reply group mismatch");
       } else {
         // sender alone is not proof of a private conversation for an outgoing
         // message.
         if (data.contains("group_id") ||
-            numeric_identity(data, "target_id") != scope.components[0])
+            numeric_identity(data, "target_id") != std::to_string(scope.id))
           co_return malformed_read<Result>(
               "QQ reply private peer is unverified");
       }
       const auto author = numeric_identity(data.at("sender"), "user_id");
       if (!author)
         co_return malformed_read<Result>("QQ reply author missing");
-      bot::Sender sender = bot::KnownUser{
-          {installation_, codec().make<bot::UserId>("user", {*author})}};
+      bot::Sender sender =
+          bot::KnownUser{{installation_, qq::parse_user_id(*author)}};
       co_return bot::BotOperationResult<Result>::success(
           bot::binding::EvidenceFactory::reply_info(
               request.reply.source(), request.reply, std::move(sender),
@@ -2725,38 +2716,34 @@ public:
     using Code = bot::BotOperationErrorCode;
     const auto deadline = std::chrono::steady_clock::now() + action_timeout_;
     request.validate();
-    codec().validate(request.media);
     if (request.media.installation != installation_)
       return ready_media_read(bot::failed_operation<bot::MediaBlob>(
           Code::InvalidRequest, "QQ media installation mismatch"));
-    const auto parts = codec().unpack(request.media.id);
-    const bool animated_face =
-        parts.kind == onebot11::bot::detail::catalog_face_gif_kind;
-    if (animated_face ||
-        parts.kind == onebot11::bot::detail::catalog_face_media_kind) {
-      if (parts.components[0] != installation_.installation_id)
+    const auto &id = qq::media_id(request.media);
+    if (const auto *face = std::get_if<bot::OneBotCatalogFaceMediaId>(&id)) {
+      if (face->installation_id != installation_.installation_id)
         return ready_media_read(bot::failed_operation<bot::MediaBlob>(
             Code::InvalidRequest, "QQ catalog face installation mismatch"));
-      return onebot11::bot::detail::read_catalog_face(
-          parts.components[1], animated_face, request.maximum_bytes, deadline);
+      return qq::read_catalog_face(face->face_id, face->animated,
+                                   request.maximum_bytes, deadline);
     }
-    if (onebot11::bot::detail::is_received_media_kind(parts.kind)) {
+    if (std::holds_alternative<bot::OneBotReceivedReceiptId>(id)) {
       if (!received_media_)
         return ready_media_read(bot::failed_operation<bot::MediaBlob>(
             Code::CacheUnavailable, "QQ received media is unavailable"));
       return received_media_->read(request.media, request.maximum_bytes,
                                    deadline);
     }
-    if (parts.kind == "file-id") {
-      // Only the new explicit-file-ID vocabulary authorizes this recipe.
-      // Legacy "file" may have encoded a display filename: never guess.
-      const bot::ConversationRef conversation{
-          installation_, codec().make<bot::ConversationId>(
-                             parts.components[0], {parts.components[1]})};
-      return read_native_file(
-          {conversation, parts.components[4], request.maximum_bytes}, deadline);
+    if (const auto *attachment = std::get_if<bot::OneBotAttachmentMediaId>(&id);
+        attachment && attachment->kind == bot::OneBotAttachmentKind::FileId) {
+      // Only an ordinary explicit file ID authorizes this query recipe.
+      return read_native_file({{installation_, attachment->conversation},
+                               attachment->locator,
+                               request.maximum_bytes},
+                              deadline);
     }
-    if (parts.kind != "image" && parts.kind != "forward-image")
+    const auto *file = qq::image_locator(id);
+    if (!file)
       return ready_media_read(
           unavailable<bot::MediaBlob>("QQ media has no supported read recipe"));
     auto identity = self_identity_;
@@ -2769,8 +2756,7 @@ public:
     if (!facade)
       return ready_media_read(unavailable<bot::MediaBlob>(
           "QQ image read requires origin-aware native transport"));
-    const auto &file = parts.components.back();
-    validate_native_image_file(file);
+    validate_native_image_file(*file);
     // Reuse the existing common wire/node/depth ceilings and configured
     // action timeout, not new configuration defaults or memory/RSS policy.
     const standard::CallLimits limits{bot::detail::bot_maximum_bytes,
@@ -2785,7 +2771,7 @@ public:
     auto captured = standard_detail::StandardTransportAccess::send(
         *facade, standard_detail::NativeAction::GetImage,
         standard::ExecutionMode::Direct,
-        bot::Json{{"file", file}, {"download", false}}.dump(), echo, call,
+        bot::Json{{"file", *file}, {"download", false}}.dump(), echo, call,
         identity, *origin);
     return finish_native_image_read(std::make_shared<NativeImageReadWork>(
         NativeImageReadWork{std::move(facade), std::move(identity), *origin,
@@ -2801,7 +2787,8 @@ public:
         bot::CommonOperation::Send, bot::CommonOperation::Delete,
         bot::CommonOperation::GetSelf, bot::CommonOperation::ResolveReply,
         bot::CommonOperation::Capabilities};
-    if (codec().unpack(request.conversation.id).kind == "group")
+    if (qq::conversation_id(request.conversation).kind ==
+        bot::OneBotConversationId::Kind::Group)
       result.operations.push_back(bot::CommonOperation::GetMember);
     result.operations.push_back(bot::CommonOperation::ReadMedia);
     for (auto kind : {bot::MediaKind::Image, bot::MediaKind::Animation}) {
@@ -2860,13 +2847,13 @@ public:
           prepare_segments(request.target, request.body, request.reply_to,
                            request.limits, deadline),
           deadline);
-      const auto scope = codec().unpack(request.target.id);
+      const auto &scope = qq::conversation_id(request.target);
       const auto echo = next_echo();
-      auto payload = scope.kind == "group"
+      auto payload = scope.kind == bot::OneBotConversationId::Kind::Group
                          ? protocol().serialize_send_group_message_request(
-                               scope.components[0], segments, echo)
+                               std::to_string(scope.id), segments, echo)
                          : protocol().serialize_send_private_message_request(
-                               scope.components[0], segments, echo);
+                               std::to_string(scope.id), segments, echo);
       if (payload.size() > bot::detail::bot_maximum_bytes)
         throw std::invalid_argument("QQ send envelope exceeded");
       if (std::chrono::steady_clock::now() >= deadline)
@@ -2887,7 +2874,7 @@ public:
         if (auto id = verified_send_id(raw["data"], request.target)) {
           try {
             bot::MessageRef message{
-                request.target, codec().make<bot::MessageId>("message", {*id})};
+                request.target, bot::OneBotMessageId{qq::parse_native_id(*id)}};
             confirmed.push_back({message, std::nullopt, {}});
             // This owned common-body recipe emits ordinary text/media/reply
             // segments only, never anonymous or authored/reference nodes.
@@ -2927,7 +2914,10 @@ public:
     const auto echo = next_echo();
     const auto response = co_await transport().send_action(
         protocol().serialize_delete_message_request(
-            {}, codec().unpack(request.message.id).components[0], echo),
+            {},
+            std::to_string(
+                std::get<bot::OneBotMessageId>(request.message.id).id),
+            echo),
         echo);
     const auto parsed = parse_onebot11_operation_response(response, true);
     if (!parsed.ok()) {
@@ -2967,8 +2957,7 @@ public:
       bot::Json profile{
           {"schema", 1},
           {"target", request.target},
-          {"user", bot::UserRef{installation_,
-                                codec().make<bot::UserId>("user", {*user_id})}},
+          {"user", bot::UserRef{installation_, qq::parse_user_id(*user_id)}},
           {"nickname", ""},
           {"card", ""},
           {"title", ""},
@@ -2995,7 +2984,7 @@ public:
     bot::BotInstallationRef installation;
     std::shared_ptr<const onebot11::bot::QqPlatformAdapter> binding;
     std::shared_ptr<adapter::onebot11::ProtocolAdapter> protocol;
-    std::shared_ptr<onebot11::bot::detail::ReceivedMediaStore> media;
+    std::shared_ptr<qq::ReceivedMediaStore> media;
     std::shared_ptr<OneBot11TransportCapability> transport;
     std::shared_ptr<SelfIdentityCache> identity;
     SelfIdentityOrigin origin;
@@ -3040,7 +3029,7 @@ public:
     using Code = bot::BotOperationErrorCode;
     const auto deadline = std::chrono::steady_clock::now() + action_timeout_;
     request.validate();
-    codec().validate(request.forward.source);
+    qq::validate_onebot(request.forward.source);
     if (request.forward.source.conversation.installation != installation_)
       return ready_forward(bot::failed_operation<Result>(
           Code::InvalidRequest, "QQ forward query installation mismatch"));
@@ -3083,9 +3072,6 @@ public:
     using Failure = standard_detail::StandardTransportFailureKind;
     const auto &request = work->request;
     const auto &installation = work->installation;
-    const auto codec = [&]() -> const onebot11::bot::QqNativeReferenceCodec & {
-      return work->binding->codec();
-    };
     const auto cancellation =
         co_await boost::asio::this_coro::cancellation_state;
     const auto stage_failure = [&]() -> std::optional<ForwardResult> {
@@ -3213,7 +3199,7 @@ public:
           const auto id = numeric_identity(fields, "user_id");
           if (!id)
             throw std::invalid_argument("invalid QQ forward sender");
-          codec().make<bot::UserId>("user", {*id});
+          qq::parse_user_id(*id);
           const auto &content = fields.at("content");
           if (content.is_string()) {
             adapter::onebot11::MessageConverter::visit_v11_string(
@@ -3247,7 +3233,8 @@ public:
         }
       }
       Result result{{request.forward, {}}, {}};
-      const auto scope = codec().unpack(request.forward.source.conversation.id);
+      const auto &scope =
+          qq::conversation_id(request.forward.source.conversation);
       for (std::size_t index = 0; index < nodes.size(); ++index) {
         const auto &node = standard ? nodes[index].at("data") : nodes[index];
         const auto &content = standard || node.contains("content")
@@ -3257,13 +3244,16 @@ public:
         // used only to normalize body/sender; it is never emitted as a node ID.
         bot::Json native{
             {"post_type", "message"},
-            {"message_type", scope.kind},
+            {"message_type", qq::native_kind(scope)},
             {"message_id",
-             codec().unpack(request.forward.source.id).components[0]},
-            {"user_id", scope.kind == "private" ? scope.components[0] : ""},
+             std::to_string(
+                 std::get<bot::OneBotMessageId>(request.forward.source.id).id)},
+            {"user_id", scope.kind == bot::OneBotConversationId::Kind::Private
+                            ? std::to_string(scope.id)
+                            : ""},
             {"message", content}};
-        if (scope.kind == "group") {
-          native["group_id"] = scope.components[0];
+        if (scope.kind == bot::OneBotConversationId::Kind::Group) {
+          native["group_id"] = std::to_string(scope.id);
           native.erase("user_id");
         }
         // The API also permits a single segment object as message content.
@@ -3362,34 +3352,34 @@ public:
         if (standard) {
           sender = bot::KnownUser{
               {installation,
-               codec().make<bot::UserId>(
-                   "user", {*numeric_identity(node, "user_id")})}};
+               qq::parse_user_id(*numeric_identity(node, "user_id"))}};
           name = node.at("nickname").get_ref<const std::string &>();
         } else if (node.contains("sender") && node["sender"].is_object()) {
           if (auto id = numeric_identity(node["sender"], "user_id"))
-            sender = bot::KnownUser{
-                {installation, codec().make<bot::UserId>("user", {*id})}};
+            sender = bot::KnownUser{{installation, qq::parse_user_id(*id)}};
           const auto &profile = node["sender"];
           if (profile.contains("nickname")) {
             // Validate borrowed provider data before creating the owned name;
             // missing remains absent, while an observed empty string survives.
-            onebot11::bot::detail::preflight_text(profile, "nickname", 2048,
-                                                  true);
+            qq::preflight_text(profile, "nickname", 2048, true);
             name = profile.at("nickname").get_ref<const std::string &>();
           }
         }
         for (auto &block : normalized.body)
           if (auto *media = std::get_if<bot::ReceivedMedia>(&block)) {
-            auto parts = codec().unpack(media->media.id);
-            if (onebot11::bot::detail::is_received_media_kind(parts.kind))
-              continue; // Opaque private receipt, never re-encoded as a
-                        // locator.
-            media->media.id = codec().make<bot::MediaId>(
-                "forward-" + parts.kind,
-                {scope.kind, scope.components[0],
-                 codec().unpack(request.forward.source.id).components[0],
-                 request.forward.token, std::to_string(index),
-                 parts.components[3], parts.components[4]});
+            auto &id = std::get<bot::OneBotMediaId>(media->media.id);
+            if (auto *attachment =
+                    std::get_if<bot::OneBotAttachmentMediaId>(&id)) {
+              id = bot::OneBotForwardMediaId{
+                  attachment->kind,
+                  scope,
+                  std::get<bot::OneBotMessageId>(request.forward.source.id).id,
+                  request.forward.token,
+                  static_cast<std::uint32_t>(index),
+                  attachment->attachment_index,
+                  std::move(attachment->locator)};
+            }
+            // Live receipts remain bound to the query origin, not a locator.
           }
         result.message.nodes.push_back({std::move(sender), std::move(name),
                                         normalized.sent_at,
@@ -3438,18 +3428,17 @@ public:
     using Code = bot::BotOperationErrorCode;
     try {
       request.validate();
-      codec().validate(request.conversation);
       if (request.conversation.installation != installation_)
         throw std::invalid_argument("QQ file installation mismatch");
-      const auto scope = codec().unpack(request.conversation.id);
-      if (scope.kind != "group" && scope.kind != "private")
-        throw std::invalid_argument("invalid QQ file conversation kind");
-      const auto kind = scope.kind == "group"
-                            ? onebot11::bot::detail::FileQueryKind::Group
-                            : onebot11::bot::detail::FileQueryKind::Private;
+      const auto &scope = qq::conversation_id(request.conversation);
+      const auto kind = scope.kind == bot::OneBotConversationId::Kind::Group
+                            ? qq::FileQueryKind::Group
+                            : qq::FileQueryKind::Private;
       // Preserve the existing named file-query parameter representation.
       auto parameters = bot::Json{
-          {scope.kind == "group" ? "group_id" : "user_id", scope.components[0]},
+          {scope.kind == bot::OneBotConversationId::Kind::Group ? "group_id"
+                                                                : "user_id",
+           std::to_string(scope.id)},
           {"file_id",
            request.file_id}}.dump();
       auto identity = self_identity_;
@@ -3471,7 +3460,7 @@ public:
       auto call = std::make_shared<standard_detail::StandardCallState>(
           limits, deadline);
       const auto echo = next_echo();
-      auto captured = onebot11::bot::detail::FileTransportAccess::send(
+      auto captured = qq::FileTransportAccess::send(
           *facade, kind, std::move(parameters), echo, call, identity, *origin);
       return finish_native_file_read(std::make_shared<NativeFileReadWork>(
           NativeFileReadWork{std::move(facade), std::move(identity), *origin,
@@ -3487,13 +3476,16 @@ public:
       -> boost::asio::awaitable<
           bot::BotOperationResult<onebot11::bot::ResolvedOneBotGroupFile>> {
     using Result = onebot11::bot::ResolvedOneBotGroupFile;
-    const auto parts = codec().unpack(request.media.id);
-    if (parts.kind != "file" || parts.components[0] != "group")
+    const auto *attachment =
+        qq::media_as<bot::OneBotAttachmentMediaId>(request.media);
+    if (!attachment || attachment->kind != bot::OneBotAttachmentKind::File ||
+        attachment->conversation.kind != bot::OneBotConversationId::Kind::Group)
       co_return unavailable<Result>("QQ group-file scope mismatch");
     const auto echo = next_echo();
     auto response = co_await transport().send_action(
         protocol().serialize_get_group_file_url_request(
-            parts.components[1], parts.components[4], echo),
+            std::to_string(attachment->conversation.id), attachment->locator,
+            echo),
         echo);
     auto parsed = parse_onebot11_operation_response(response, false);
     if (!parsed.ok())
@@ -3505,13 +3497,17 @@ public:
       -> boost::asio::awaitable<
           bot::BotOperationResult<onebot11::bot::ResolvedOneBotPrivateFile>> {
     using Result = onebot11::bot::ResolvedOneBotPrivateFile;
-    const auto parts = codec().unpack(request.media.id);
-    if (parts.kind != "file" || parts.components[0] != "private")
+    const auto *attachment =
+        qq::media_as<bot::OneBotAttachmentMediaId>(request.media);
+    if (!attachment || attachment->kind != bot::OneBotAttachmentKind::File ||
+        attachment->conversation.kind !=
+            bot::OneBotConversationId::Kind::Private)
       co_return unavailable<Result>("QQ private-file scope mismatch");
     const auto echo = next_echo();
     auto response = co_await transport().send_action(
         protocol().serialize_get_private_file_url_request(
-            parts.components[1], parts.components[4], echo),
+            std::to_string(attachment->conversation.id), attachment->locator,
+            echo),
         echo);
     auto parsed = parse_onebot11_operation_response(response, false);
     if (!parsed.ok())
@@ -3525,12 +3521,13 @@ public:
       -> boost::asio::awaitable<bot::BotOperationResult<
           obcx::onebot11::bot::OneBotMessageEmojiLikeResult>> {
     using Result = obcx::onebot11::bot::OneBotMessageEmojiLikeResult;
-    codec().validate(request.message);
+    qq::validate_onebot(request.message);
     const auto echo = next_echo();
     const auto response = co_await transport().send_action(
         protocol().serialize_set_msg_emoji_like_request(
-            codec().unpack(request.message.id).components[0], request.emoji_id,
-            request.set, echo),
+            std::to_string(
+                std::get<bot::OneBotMessageId>(request.message.id).id),
+            request.emoji_id, request.set, echo),
         echo);
     const auto parsed = parse_onebot11_operation_response(response, true);
     if (!parsed.ok()) {
@@ -3551,7 +3548,8 @@ public:
     const auto response = co_await transport().send_action(
         protocol().serialize_group_poke_request(
             group_id(request.target),
-            codec().unpack(request.user.id).components[0], echo),
+            std::to_string(std::get<bot::OneBotUserId>(request.user.id).id),
+            echo),
         echo);
     const auto parsed = parse_onebot11_operation_response(response, true);
     if (!parsed.ok()) {
@@ -3567,16 +3565,18 @@ private:
   auto verified_send_id(const bot::Json &data,
                         const bot::ConversationRef &target) const
       -> std::optional<std::string> {
-    const auto scope = codec().unpack(target.id);
-    if (data.contains("message_type") && (!data["message_type"].is_string() ||
-                                          data["message_type"] != scope.kind))
+    const auto &scope = qq::conversation_id(target);
+    if (data.contains("message_type") &&
+        (!data["message_type"].is_string() ||
+         data["message_type"] != qq::native_kind(scope)))
       return std::nullopt;
     if (data.contains("group_id") &&
-        (scope.kind != "group" ||
-         numeric_identity(data, "group_id") != scope.components[0]))
+        (scope.kind != bot::OneBotConversationId::Kind::Group ||
+         numeric_identity(data, "group_id") != std::to_string(scope.id)))
       return std::nullopt;
-    if (scope.kind == "private" && data.contains("target_id") &&
-        numeric_identity(data, "target_id") != scope.components[0])
+    if (scope.kind == bot::OneBotConversationId::Kind::Private &&
+        data.contains("target_id") &&
+        numeric_identity(data, "target_id") != std::to_string(scope.id))
       return std::nullopt;
     return numeric_identity(data, "message_id");
   }
@@ -3617,11 +3617,10 @@ private:
     co_return bytes;
   }
   auto group_id(const bot::ConversationRef &target) const -> std::string {
-    codec().validate(target);
-    const auto parts = codec().unpack(target.id);
-    if (parts.kind != "group")
+    const auto &id = qq::conversation_id(target);
+    if (id.kind != bot::OneBotConversationId::Kind::Group)
       throw std::invalid_argument("QQ group operation requires group scope");
-    return parts.components[0];
+    return std::to_string(id.id);
   }
   // Borrowed, synchronous whole-body preflight. No preparation/provider I/O
   // may start until every node's native users, sources and recipes pass it.
@@ -3631,9 +3630,9 @@ private:
                           const bot::SendLimits &limits) const {
     std::size_t cumulative_known_bytes = 0;
     bot::validate_message_body(target, body, limits, cumulative_known_bytes);
-    codec().validate(target);
+    qq::validate_onebot(target);
     if (reply_to) {
-      codec().validate(*reply_to);
+      qq::validate_onebot(*reply_to);
       if (reply_to->conversation != target)
         throw std::invalid_argument("QQ reply scope mismatch");
     }
@@ -3646,7 +3645,7 @@ private:
             throw std::invalid_argument(
                 "QQ native text styles are unsupported");
         } else {
-          codec().validate(std::get<bot::Mention>(part).user);
+          qq::validate_onebot(std::get<bot::Mention>(part).user);
         }
       }
     };
@@ -3682,14 +3681,11 @@ private:
                 throw std::invalid_argument(
                     "QQ media requires a positive byte budget");
               if (const auto *ref = std::get_if<bot::MediaRef>(&value.source)) {
-                codec().validate(*ref);
-                const auto parts = codec().unpack(ref->id);
+                const auto &id = qq::media_id(*ref);
                 // Voice/video references carry no size declaration and have
                 // no installed lossless size query. Do not invent a budget.
                 if (!std::same_as<T, bot::Image> ||
-                    (parts.kind != "image" && parts.kind != "forward-image" &&
-                     parts.kind != "received-image" &&
-                     parts.kind != "queried-forward-image"))
+                    (!qq::image_locator(id) && !qq::is_image_receipt(id)))
                   throw std::invalid_argument(
                       "QQ native media kind cannot satisfy this send");
               } else if (const auto *bytes =
@@ -3700,7 +3696,7 @@ private:
                                         std::same_as<T, bot::Animation>);
               } else if (const auto *path =
                              std::get_if<bot::LocalFile>(&value.source)) {
-                onebot11::bot::detail::validate_media_path(path->path);
+                qq::validate_media_path(path->path);
               }
             } else
               throw std::invalid_argument(
@@ -3709,19 +3705,21 @@ private:
           block);
     }
   }
-  auto prepare_segments(
-      const bot::ConversationRef &target, const bot::MessageBody &body,
-      const std::optional<bot::MessageRef> &reply_to,
-      const bot::SendLimits &limits,
-      std::chrono::steady_clock::time_point deadline,
-      std::size_t *prepared_total = nullptr,
-      onebot11::bot::detail::ForwardPreflight *envelope_budget = nullptr)
+  auto prepare_segments(const bot::ConversationRef &target,
+                        const bot::MessageBody &body,
+                        const std::optional<bot::MessageRef> &reply_to,
+                        const bot::SendLimits &limits,
+                        std::chrono::steady_clock::time_point deadline,
+                        std::size_t *prepared_total = nullptr,
+                        qq::ForwardPreflight *envelope_budget = nullptr)
       -> boost::asio::awaitable<common::Message> {
     preflight_segments(target, body, reply_to, limits);
     common::Message segments;
     if (reply_to)
       segments.push_back(
-          {"reply", {{"id", codec().unpack(reply_to->id).components[0]}}});
+          {"reply",
+           {{"id", std::to_string(
+                       std::get<bot::OneBotMessageId>(reply_to->id).id)}}});
     const auto append_text = [&](const bot::RichText &text) {
       for (const auto &part : text)
         std::visit(
@@ -3732,7 +3730,9 @@ private:
               else
                 segments.push_back(
                     {"at",
-                     {{"qq", codec().unpack(value.user.id).components[0]}}});
+                     {{"qq",
+                       std::to_string(
+                           std::get<bot::OneBotUserId>(value.user.id).id)}}});
             },
             part);
     };
@@ -3783,12 +3783,12 @@ private:
         throw std::invalid_argument("QQ aggregate media budget exhausted");
       std::string file;
       const auto *ref = std::get_if<bot::MediaRef>(&source);
-      const bool received_image = ref && [&] {
-        const auto kind = codec().unpack(ref->id).kind;
-        return kind == "received-image" || kind == "queried-forward-image";
-      }();
+      const bool received_image =
+          ref && qq::is_image_receipt(qq::media_id(*ref));
       if (ref && !received_image) {
-        const auto parts = codec().unpack(ref->id);
+        const auto *locator = qq::image_locator(qq::media_id(*ref));
+        if (!locator)
+          throw std::invalid_argument("QQ media is not a native image");
         auto info = co_await until(image_info(*ref), deadline);
         info.validate();
         if (!info.ok())
@@ -3798,7 +3798,7 @@ private:
           throw std::invalid_argument(
               "QQ native image size is unavailable or exceeds budget");
         total += *info.value->file_size;
-        file = parts.components.back();
+        file = *locator;
       } else if (const auto *path = std::get_if<bot::LocalFile>(&source)) {
         // Declared sizes consume the known-size budget, but an absent size
         // stays unknown. We neither read nor claim to measure provider files.
@@ -3807,7 +3807,7 @@ private:
             throw std::invalid_argument("QQ media exceeds byte budget");
           total += *path->metadata.size_bytes;
         }
-        file = onebot11::bot::detail::media_file_uri(path->path);
+        file = qq::media_file_uri(path->path);
       } else {
         const auto known = std::visit(
             [](const auto &s) -> std::optional<std::uint64_t> {
@@ -3862,8 +3862,7 @@ private:
       }
       if (envelope_budget && ref && !received_image)
         envelope_budget->prepared_media(
-            onebot11::bot::detail::ForwardPreflight::escaped_size(file),
-            std::nullopt);
+            qq::ForwardPreflight::escaped_size(file), std::nullopt);
       const auto type = image                                       ? "image"
                         : std::holds_alternative<bot::Video>(block) ? "video"
                                                                     : "record";
@@ -3923,13 +3922,11 @@ private:
   }
   auto image_info(const bot::MediaRef &ref)
       -> boost::asio::awaitable<bot::BotOperationResult<NativeImageMetadata>> {
-    codec().validate(ref);
-    const auto parts = codec().unpack(ref.id);
-    if (ref.installation != installation_ ||
-        (parts.kind != "image" && parts.kind != "forward-image"))
+    const auto *locator = qq::image_locator(qq::media_id(ref));
+    if (ref.installation != installation_ || !locator)
       co_return unavailable<NativeImageMetadata>(
           "QQ media is not a native image");
-    co_return co_await query_native_image(parts.components.back());
+    co_return co_await query_native_image(*locator);
   }
   [[nodiscard]] auto next_echo() noexcept -> std::uint64_t {
     return echo_.fetch_add(1, std::memory_order_relaxed);
@@ -3947,9 +3944,6 @@ private:
     return *transport_;
   }
 
-  auto codec() const -> const bot::binding::NativeReferenceCodec & {
-    return binding_->codec();
-  }
   bot::BotInstallationRef installation_;
   std::shared_ptr<const PlatformAdapter> binding_;
   std::chrono::milliseconds action_timeout_;
@@ -3962,7 +3956,7 @@ private:
   std::shared_ptr<adapter::onebot11::ProtocolAdapter> protocol_;
   std::shared_ptr<OneBot11Transport> transport_;
   std::shared_ptr<SelfIdentityCache> self_identity_;
-  std::shared_ptr<onebot11::bot::detail::ReceivedMediaStore> received_media_;
+  std::shared_ptr<qq::ReceivedMediaStore> received_media_;
   std::shared_ptr<standard_detail::LoginCoordinator> login_coordinator_;
   std::atomic_uint64_t echo_{};
 };
@@ -3999,8 +3993,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_send_like(
     if (!binding_ || request.parameters.user.installation != installation_)
       return reject_send_like(Code::InvalidRequest,
                               "standard send_like installation is invalid");
-    codec().validate(installation_);
-    codec().validate(request.parameters.user);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.user);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, installation_, request.value_limits);
     auto serialized = serialize_send_like_parameters(
@@ -4062,8 +4056,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_delete_msg(
         request.parameters.message.conversation.installation != installation_)
       return reject_mutation(Code::InvalidRequest,
                              "standard delete_msg installation is invalid");
-    codec().validate(installation_);
-    codec().validate(request.parameters.message);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.message);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -4118,9 +4112,9 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_set_group_kick(
     if (!binding_ || request.parameters.group.installation != installation_)
       return reject_mutation(Code::InvalidRequest,
                              "standard set_group_kick installation is invalid");
-    codec().validate(installation_);
-    codec().validate(request.parameters.group);
-    codec().validate(request.parameters.user);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
+    qq::validate_onebot(request.parameters.user);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -4175,7 +4169,7 @@ auto OneBot11OperationsComponent::Endpoint::
       return reject_mutation(Code::InvalidRequest,
                              "standard event action installation mismatch");
     standard_detail::StandardEventAccess::validate(request.parameters.source);
-    codec().validate(installation_);
+    qq::validate_onebot(installation_);
     const auto parameters = standard_detail::encode_event_action(request);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
@@ -4231,7 +4225,7 @@ auto OneBot11OperationsComponent::Endpoint::
       return reject_mutation(Code::InvalidRequest,
                              "standard event action installation mismatch");
     standard_detail::StandardEventAccess::validate(request.parameters.source);
-    codec().validate(installation_);
+    qq::validate_onebot(installation_);
     const auto parameters = standard_detail::encode_event_action(request);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
@@ -4287,7 +4281,7 @@ auto OneBot11OperationsComponent::Endpoint::
       return reject_mutation(Code::InvalidRequest,
                              "standard event action installation mismatch");
     standard_detail::StandardEventAccess::validate(request.parameters.source);
-    codec().validate(installation_);
+    qq::validate_onebot(installation_);
     const auto parameters = standard_detail::encode_event_action(request);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
@@ -4343,7 +4337,7 @@ auto OneBot11OperationsComponent::Endpoint::
       return reject_mutation(Code::InvalidRequest,
                              "standard event action installation mismatch");
     standard_detail::StandardEventAccess::validate(request.parameters.source);
-    codec().validate(installation_);
+    qq::validate_onebot(installation_);
     const auto parameters = standard_detail::encode_event_action(request);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
@@ -4400,9 +4394,9 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_set_group_ban(
     if (!binding_ || request.parameters.group.installation != installation_)
       return reject_mutation(Code::InvalidRequest,
                              "standard set_group_ban installation is invalid");
-    codec().validate(installation_);
-    codec().validate(request.parameters.group);
-    codec().validate(request.parameters.user);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
+    qq::validate_onebot(request.parameters.user);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -4462,8 +4456,8 @@ auto OneBot11OperationsComponent::Endpoint::
       return reject_mutation(
           Code::InvalidRequest,
           "standard set_group_whole_ban installation is invalid");
-    codec().validate(installation_);
-    codec().validate(request.parameters.group);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -4522,9 +4516,9 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_set_group_admin(
       return reject_mutation(
           Code::InvalidRequest,
           "standard set_group_admin installation is invalid");
-    codec().validate(installation_);
-    codec().validate(request.parameters.group);
-    codec().validate(request.parameters.user);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
+    qq::validate_onebot(request.parameters.user);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -4585,8 +4579,8 @@ auto OneBot11OperationsComponent::Endpoint::
       return reject_mutation(
           Code::InvalidRequest,
           "standard set_group_anonymous installation is invalid");
-    codec().validate(installation_);
-    codec().validate(request.parameters.group);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -4643,9 +4637,9 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_set_group_card(
     if (!binding_ || request.parameters.group.installation != installation_)
       return reject_mutation(Code::InvalidRequest,
                              "standard set_group_card installation is invalid");
-    codec().validate(installation_);
-    codec().validate(request.parameters.group);
-    codec().validate(request.parameters.user);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
+    qq::validate_onebot(request.parameters.user);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -4701,8 +4695,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_set_group_name(
     if (!binding_ || request.parameters.group.installation != installation_)
       return reject_mutation(Code::InvalidRequest,
                              "standard set_group_name installation is invalid");
-    codec().validate(installation_);
-    codec().validate(request.parameters.group);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -4760,8 +4754,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_set_group_leave(
       return reject_mutation(
           Code::InvalidRequest,
           "standard set_group_leave installation is invalid");
-    codec().validate(installation_);
-    codec().validate(request.parameters.group);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -4822,9 +4816,9 @@ auto OneBot11OperationsComponent::Endpoint::
       return reject_mutation(
           Code::InvalidRequest,
           "standard set_group_special_title installation is invalid");
-    codec().validate(installation_);
-    codec().validate(request.parameters.group);
-    codec().validate(request.parameters.user);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
+    qq::validate_onebot(request.parameters.user);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -4891,10 +4885,10 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_send_private_msg(
       return reject_send_message(
           Code::InvalidRequest,
           "standard send_private_msg installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.target);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.target);
     const auto parameters = standard_detail::encode_send_private_msg(
-        request.parameters, binding->codec(), request.value_limits);
+        request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -4912,8 +4906,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_send_private_msg(
     return finish_send_message(
         std::make_shared<PreparedSendMessage<standard::SendPrivateMsgRequest>>(
             PreparedSendMessage<standard::SendPrivateMsgRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::SendPrivateMsg, mode, values,
                 echo, std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -4958,10 +4952,10 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_send_group_msg(
       return reject_send_message(
           Code::InvalidRequest,
           "standard send_group_msg installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.target);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.target);
     const auto parameters = standard_detail::encode_send_group_msg(
-        request.parameters, binding->codec(), request.value_limits);
+        request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -4978,8 +4972,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_send_group_msg(
     return finish_send_message(
         std::make_shared<PreparedSendMessage<standard::SendGroupMsgRequest>>(
             PreparedSendMessage<standard::SendGroupMsgRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::SendGroupMsg, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5021,10 +5015,10 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_send_msg(
     if (!binding || request.parameters.target.installation != installation_)
       return reject_send_message(Code::InvalidRequest,
                                  "standard send_msg installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.target);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.target);
     const auto parameters = standard_detail::encode_send_msg(
-        request.parameters, binding->codec(), request.value_limits);
+        request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -5041,8 +5035,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_send_msg(
     return finish_send_message(
         std::make_shared<PreparedSendMessage<standard::SendMsgRequest>>(
             PreparedSendMessage<standard::SendMsgRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::SendMsg, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5084,10 +5078,9 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_msg(
     if (!binding || request.parameters.message.installation() != installation_)
       return reject_query(Code::InvalidRequest,
                           "standard get_msg installation is invalid");
-    binding->codec().validate(installation_);
-    const auto parameters =
-        standard_detail::encode_get_msg(request.parameters, installation_,
-                                        binding->codec(), request.value_limits);
+    qq::validate_onebot(installation_);
+    const auto parameters = standard_detail::encode_get_msg(
+        request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -5104,8 +5097,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_msg(
     return finish_query(
         std::make_shared<PreparedQuery<standard::GetMsgRequest>>(
             PreparedQuery<standard::GetMsgRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetMsg, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5145,10 +5138,9 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_forward_msg(
     if (!binding || request.parameters.forward.installation() != installation_)
       return reject_query(Code::InvalidRequest,
                           "standard get_forward_msg installation is invalid");
-    binding->codec().validate(installation_);
+    qq::validate_onebot(installation_);
     const auto parameters = standard_detail::encode_get_forward_msg(
-        request.parameters, installation_, binding->codec(),
-        request.value_limits);
+        request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -5166,8 +5158,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_forward_msg(
     return finish_query(
         std::make_shared<PreparedQuery<standard::GetForwardMsgRequest>>(
             PreparedQuery<standard::GetForwardMsgRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetForwardMsg, mode, values,
                 echo, std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5215,10 +5207,10 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_stranger_info(
     if (!binding || request.parameters.user.installation != installation_)
       return reject_query(Code::InvalidRequest,
                           "standard get_stranger_info installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.user);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.user);
     const auto parameters = standard_detail::encode_get_stranger_info(
-        request.parameters, binding->codec(), request.value_limits);
+        request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -5236,8 +5228,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_stranger_info(
     return finish_query(
         std::make_shared<PreparedQuery<standard::GetStrangerInfoRequest>>(
             PreparedQuery<standard::GetStrangerInfoRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetStrangerInfo, mode, values,
                 echo, std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5288,10 +5280,10 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_login_info(
     if (!binding || request.parameters.installation != installation_)
       return reject_query(Code::InvalidRequest,
                           "standard get_login_info installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.installation);
     const auto parameters = standard_detail::encode_get_login_info(
-        request.parameters, binding->codec(), request.value_limits);
+        request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -5307,8 +5299,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_login_info(
     return finish_login(
         std::make_shared<PreparedQuery<standard::GetLoginInfoRequest>>(
             PreparedQuery<standard::GetLoginInfoRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetLoginInfo, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}),
@@ -5351,10 +5343,10 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_friend_list(
     if (!binding || request.parameters.installation != installation_)
       return reject_query(Code::InvalidRequest,
                           "standard get_friend_list installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.installation);
     const auto parameters = standard_detail::encode_get_friend_list(
-        request.parameters, binding->codec(), request.value_limits);
+        request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -5372,8 +5364,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_friend_list(
     return finish_query(
         std::make_shared<PreparedQuery<standard::GetFriendListRequest>>(
             PreparedQuery<standard::GetFriendListRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetFriendList, mode, values,
                 echo, std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5415,10 +5407,10 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_group_info(
     if (!binding || request.parameters.group.installation != installation_)
       return reject_query(Code::InvalidRequest,
                           "standard get_group_info installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.group);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
     const auto parameters = standard_detail::encode_get_group_info(
-        request.parameters, binding->codec(), request.value_limits);
+        request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -5435,8 +5427,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_group_info(
     return finish_query(
         std::make_shared<PreparedQuery<standard::GetGroupInfoRequest>>(
             PreparedQuery<standard::GetGroupInfoRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetGroupInfo, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5478,10 +5470,10 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_group_list(
     if (!binding || request.parameters.installation != installation_)
       return reject_query(Code::InvalidRequest,
                           "standard get_group_list installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.installation);
     const auto parameters = standard_detail::encode_get_group_list(
-        request.parameters, binding->codec(), request.value_limits);
+        request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -5498,8 +5490,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_group_list(
     return finish_query(
         std::make_shared<PreparedQuery<standard::GetGroupListRequest>>(
             PreparedQuery<standard::GetGroupListRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetGroupList, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5545,11 +5537,11 @@ auto OneBot11OperationsComponent::Endpoint::
       return reject_query(
           Code::InvalidRequest,
           "standard get_group_member_info installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.group);
-    binding->codec().validate(request.parameters.user);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
+    qq::validate_onebot(request.parameters.user);
     const auto parameters = standard_detail::encode_get_group_member_info(
-        request.parameters, binding->codec(), request.value_limits);
+        request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -5567,8 +5559,8 @@ auto OneBot11OperationsComponent::Endpoint::
     return finish_query(
         std::make_shared<PreparedQuery<standard::GetGroupMemberInfoRequest>>(
             PreparedQuery<standard::GetGroupMemberInfoRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetGroupMemberInfo, mode, values,
                 echo, std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5614,10 +5606,10 @@ auto OneBot11OperationsComponent::Endpoint::
       return reject_query(
           Code::InvalidRequest,
           "standard get_group_member_list installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.group);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
     const auto parameters = standard_detail::encode_get_group_member_list(
-        request.parameters, binding->codec(), request.value_limits);
+        request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -5635,8 +5627,8 @@ auto OneBot11OperationsComponent::Endpoint::
     return finish_query(
         std::make_shared<PreparedQuery<standard::GetGroupMemberListRequest>>(
             PreparedQuery<standard::GetGroupMemberListRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetGroupMemberList, mode, values,
                 echo, std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5682,10 +5674,10 @@ auto OneBot11OperationsComponent::Endpoint::
       return reject_query(
           Code::InvalidRequest,
           "standard get_group_honor_info installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.group);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.group);
     const auto parameters = standard_detail::encode_get_group_honor_info(
-        request.parameters, binding->codec(), request.value_limits);
+        request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -5703,8 +5695,8 @@ auto OneBot11OperationsComponent::Endpoint::
     return finish_query(
         std::make_shared<PreparedQuery<standard::GetGroupHonorInfoRequest>>(
             PreparedQuery<standard::GetGroupHonorInfoRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetGroupHonorInfo, mode, values,
                 echo, std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5752,8 +5744,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_cookies(
     if (!binding || request.installation != installation_)
       return reject_service(Code::InvalidRequest,
                             "standard get_cookies installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.installation);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -5772,8 +5764,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_cookies(
     return finish_service(
         std::make_shared<PreparedService<standard::GetCookiesRequest>>(
             PreparedService<standard::GetCookiesRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetCookies, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5814,8 +5806,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_csrf_token(
     if (!binding || request.installation != installation_)
       return reject_service(Code::InvalidRequest,
                             "standard get_csrf_token installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.installation);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -5834,8 +5826,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_csrf_token(
     return finish_service(
         std::make_shared<PreparedService<standard::GetCsrfTokenRequest>>(
             PreparedService<standard::GetCsrfTokenRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetCsrfToken, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5877,8 +5869,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_credentials(
     if (!binding || request.installation != installation_)
       return reject_service(Code::InvalidRequest,
                             "standard get_credentials installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.installation);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -5898,8 +5890,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_credentials(
     return finish_service(
         std::make_shared<PreparedService<standard::GetCredentialsRequest>>(
             PreparedService<standard::GetCredentialsRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetCredentials, mode, values,
                 echo, std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -5941,8 +5933,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_status(
     if (!binding || request.installation != installation_)
       return reject_service(Code::InvalidRequest,
                             "standard get_status installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.installation);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -5961,8 +5953,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_status(
     return finish_service(
         std::make_shared<PreparedService<standard::GetStatusRequest>>(
             PreparedService<standard::GetStatusRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetStatus, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -6005,8 +5997,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_version_info(
       return reject_service(
           Code::InvalidRequest,
           "standard get_version_info installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.installation);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -6026,8 +6018,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_version_info(
     return finish_service(
         std::make_shared<PreparedService<standard::GetVersionInfoRequest>>(
             PreparedService<standard::GetVersionInfoRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetVersionInfo, mode, values,
                 echo, std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -6069,8 +6061,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_can_send_image(
     if (!binding || request.installation != installation_)
       return reject_service(Code::InvalidRequest,
                             "standard can_send_image installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.installation);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -6089,8 +6081,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_can_send_image(
     return finish_service(
         std::make_shared<PreparedService<standard::CanSendImageRequest>>(
             PreparedService<standard::CanSendImageRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::CanSendImage, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -6132,8 +6124,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_can_send_record(
     if (!binding || request.installation != installation_)
       return reject_service(Code::InvalidRequest,
                             "standard can_send_record installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.installation);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -6153,8 +6145,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_can_send_record(
     return finish_service(
         std::make_shared<PreparedService<standard::CanSendRecordRequest>>(
             PreparedService<standard::CanSendRecordRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::CanSendRecord, mode, values,
                 echo, std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -6196,8 +6188,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_set_restart(
     if (!binding || request.installation != installation_)
       return reject_service(Code::InvalidRequest,
                             "standard set_restart installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.installation);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -6216,8 +6208,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_set_restart(
     return finish_service(
         std::make_shared<PreparedService<standard::SetRestartRequest>>(
             PreparedService<standard::SetRestartRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::SetRestart, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -6258,8 +6250,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_clean_cache(
     if (!binding || request.installation != installation_)
       return reject_service(Code::InvalidRequest,
                             "standard clean_cache installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.installation);
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.installation);
     const auto parameters = standard_detail::encode_parameters(
         request.parameters, request.value_limits);
     auto serialized = serialize_mutation_parameters(
@@ -6278,8 +6270,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_clean_cache(
     return finish_service(
         std::make_shared<PreparedService<standard::CleanCacheRequest>>(
             PreparedService<standard::CleanCacheRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::CleanCache, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -6320,11 +6312,10 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_image(
     if (!binding || request.parameters.image.installation() != installation_)
       return reject_media(Code::InvalidRequest,
                           "standard get_image installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.image.installation());
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.image.installation());
     const auto parameters = standard_detail::encode_get_image(
-        request.parameters, installation_, binding->codec(),
-        request.value_limits);
+        request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -6342,8 +6333,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_image(
     return finish_media(
         std::make_shared<PreparedMedia<standard::GetImageRequest>>(
             PreparedMedia<standard::GetImageRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetImage, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));
@@ -6383,11 +6374,10 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_record(
     if (!binding || request.parameters.record.installation() != installation_)
       return reject_media(Code::InvalidRequest,
                           "standard get_record installation is invalid");
-    binding->codec().validate(installation_);
-    binding->codec().validate(request.parameters.record.installation());
+    qq::validate_onebot(installation_);
+    qq::validate_onebot(request.parameters.record.installation());
     const auto parameters = standard_detail::encode_get_record(
-        request.parameters, installation_, binding->codec(),
-        request.value_limits);
+        request.parameters, installation_, request.value_limits);
     auto serialized = serialize_mutation_parameters(
         parameters, request.control.limits.maximum_parameter_bytes);
     auto call = std::make_shared<standard_detail::StandardCallState>(
@@ -6405,8 +6395,8 @@ auto OneBot11OperationsComponent::Endpoint::execute_standard_get_record(
     return finish_media(
         std::make_shared<PreparedMedia<standard::GetRecordRequest>>(
             PreparedMedia<standard::GetRecordRequest>{
-                std::move(binding), std::move(validation_context),
-                std::move(facade), std::move(identity), std::move(call),
+                std::move(validation_context), std::move(facade),
+                std::move(identity), std::move(call),
                 standard_detail::NativeAction::GetRecord, mode, values, echo,
                 std::move(installation), std::move(action),
                 std::move(captured)}));

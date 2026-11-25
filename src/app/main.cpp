@@ -564,7 +564,8 @@ public:
                 const auto result = co_await controller->process(
                     core::bot_send_succeeded_envelope(
                         platform_catalog->ingress_platform(
-                            operation.installation.surface),
+                            bot::surface_for_platform(
+                                operation.installation.platform)),
                         operation));
                 if (!result.ok())
                   log_actor_failures(
@@ -594,8 +595,9 @@ public:
                 const auto result = co_await controller->process(
                     core::bot_send_confirmed_envelope(
                         platform_catalog->ingress_platform(
-                            confirmation.output.message.conversation
-                                .installation.surface),
+                            bot::surface_for_platform(
+                                confirmation.output.message.conversation
+                                    .installation.platform)),
                         confirmation));
                 if (!result.ok())
                   log_actor_failures("send confirmation", result);
@@ -640,8 +642,9 @@ public:
                     return {{core::SelfObservationStatus::RejectedOrigin,
                              std::nullopt},
                             std::nullopt};
-                  const bot::BotInstallationRef owner{context.installation_id,
-                                                      context.surface};
+                  const bot::BotInstallationRef owner{
+                      bot::platform_from_surface(context.surface),
+                      context.installation_id};
                   auto captured =
                       operations->capture_message_admission_generation(
                           *context.source_origin,

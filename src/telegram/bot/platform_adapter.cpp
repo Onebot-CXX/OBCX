@@ -1,8 +1,10 @@
 #include "telegram/bot/platform_adapter.hpp"
+#include "core/bot/reply_evidence.hpp"
 #include "telegram/bot/bot_operations.hpp"
 #include "telegram/bot/bot_views.hpp"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <limits>
@@ -22,27 +24,35 @@ std::int64_t number(std::string_view s, std::int64_t low, std::int64_t high) {
     throw std::invalid_argument("invalid canonical Telegram numeric identity");
   return n;
 }
-constexpr std::int64_t max_id = (std::int64_t{1} << 52) - 1;
-std::string id(const d::Json &j, const char *key) {
+using ConversationKind = d::TelegramConversationId::Kind;
+using MediaKind = d::TelegramMediaId::Kind;
+constexpr auto max_id = d::detail::telegram_max_id;
+std::int64_t id(const d::Json &j, const char *key) {
   const auto &v = j.at(key);
   if (!v.is_number_integer())
     throw std::invalid_argument("Telegram identity must be integer");
   if (v.is_number_unsigned() &&
       v.get<std::uint64_t>() > static_cast<std::uint64_t>(max_id))
     throw std::invalid_argument("Telegram identity out of range");
-  return std::to_string(v.get<std::int64_t>());
+  return v.get<std::int64_t>();
 }
-bool media_kind(std::string_view k) {
-  return k == "photo" || k == "animation" || k == "video" ||
-         k == "video-note" || k == "audio" || k == "voice" || k == "document" ||
-         k == "sticker-static" || k == "sticker-webm" || k == "sticker-tgs";
+std::int32_t positive_int32(const d::Json &j, const char *key) {
+  const auto value = id(j, key);
+  if (value <= 0 || value > INT32_MAX)
+    throw std::invalid_argument("Telegram identity out of range");
+  return static_cast<std::int32_t>(value);
 }
-void locator(std::string_view s) {
-  if (s.empty() || s.size() > 1024)
-    throw std::invalid_argument("invalid Telegram file identity");
-  for (unsigned char c : s)
-    if (!(std::isalnum(c) && c < 128) && c != '_' && c != '-')
-      throw std::invalid_argument("invalid Telegram file identity alphabet");
+d::TelegramConversationId native_chat(const d::Json &chat) {
+  const auto &type = chat.at("type").get_ref<const std::string &>();
+  d::detail::validate_identifier(type, "Telegram chat type", 16);
+  const auto chat_id = id(chat, "id");
+  if (type == "private")
+    return {ConversationKind::Private, chat_id, std::nullopt};
+  if (type == "group" || type == "supergroup")
+    return {ConversationKind::Group, chat_id, std::nullopt};
+  if (type == "channel")
+    return {ConversationKind::Channel, chat_id, std::nullopt};
+  throw std::invalid_argument("invalid Telegram chat type");
 }
 // Map UTF-16 entity boundaries to UTF-8 byte boundaries; surrogate halves are
 // invalid.
@@ -174,8 +184,7 @@ d::ReceivedRichText rich(const d::BotInstallationRef &installation,
         // must. Do not apply the profile convenience rule to event evidence.
         if (!spelling.starts_with('@'))
           throw std::invalid_argument("Telegram mention lacks @ prefix");
-        result.emplace_back(d::UnresolvedMention{
-            reference_codec().normalize_username(spelling)});
+        result.emplace_back(d::UnresolvedMention{normalize_username(spelling)});
       }
     } else if (!mention) {
       std::ranges::sort(styles);
@@ -188,52 +197,12 @@ d::ReceivedRichText rich(const d::BotInstallationRef &installation,
   return result;
 }
 } // namespace
-d::SurfaceId TelegramReferenceCodec::surface() const {
-  return d::SurfaceId{"telegram.bot_api"};
+void validate_installation(const d::BotInstallationRef &installation) {
+  installation.validate();
+  if (installation.platform != d::Platform::Telegram)
+    throw std::invalid_argument("Telegram installation platform mismatch");
 }
-void TelegramReferenceCodec::validate_native(
-    std::string_view tag, std::string_view kind,
-    std::span<const std::string> c) const {
-  if (tag == "conversation") {
-    if (kind == "topic" && c.size() == 2) {
-      number(c[0], -max_id, -1);
-      number(c[1], 2, INT32_MAX);
-      return;
-    }
-    if (c.size() == 1 && kind == "private") {
-      number(c[0], 1, max_id);
-      return;
-    }
-    if (c.size() == 1 && (kind == "group" || kind == "channel")) {
-      number(c[0], -max_id, -1);
-      return;
-    }
-  } else if (tag == "user" && kind == "user" && c.size() == 1) {
-    number(c[0], 1, max_id);
-    return;
-  } else if (tag == "message" && kind == "message" && c.size() == 1) {
-    number(c[0], 1, INT32_MAX);
-    return;
-  } else if (tag == "media" && media_kind(kind) &&
-             (c.size() == 1 ||
-              (kind.starts_with("sticker-") && c.size() == 2))) {
-    locator(c[0]);
-    if (c.size() == 2)
-      d::detail::validate_identifier(c[1], "sticker emoji", 128);
-    return;
-  } else if (tag == "media_identity" && kind == "file-unique" &&
-             c.size() == 1) {
-    locator(c[0]);
-    return;
-  } else if (tag == "media_group" && kind == "album" && c.size() == 1) {
-    d::detail::validate_identifier(c[0], "Telegram album", 128);
-    return;
-  }
-  throw std::invalid_argument(
-      "invalid Telegram native kind or component count");
-}
-std::string TelegramReferenceCodec::normalize_username(
-    std::string_view username) const {
+std::string normalize_username(std::string_view username) {
   if (username.starts_with('@'))
     username.remove_prefix(1);
   if (username.empty() || username.size() > 32)
@@ -246,50 +215,43 @@ std::string TelegramReferenceCodec::normalize_username(
   }
   return out;
 }
-const TelegramReferenceCodec &reference_codec() {
-  static const TelegramReferenceCodec codec;
-  return codec;
-}
-d::UserRef native_user(const d::BotInstallationRef &i, std::string value) {
-  reference_codec().validate(i);
-  return {i, reference_codec().make<d::UserId>("user", {std::move(value)})};
+d::UserRef native_user(const d::BotInstallationRef &installation,
+                       std::int64_t value) {
+  validate_installation(installation);
+  d::UserRef user{installation, d::TelegramUserId{value}};
+  user.validate();
+  return user;
 }
 d::ConversationRef native_conversation(const d::BotInstallationRef &i,
                                        const d::Json &message) {
+  validate_installation(i);
   const auto &chat = message.at("chat");
-  auto chat_id = id(chat, "id");
-  const auto &type = chat.at("type").get_ref<const std::string &>();
-  d::detail::validate_identifier(type, "Telegram chat type", 16);
-  std::string kind = type == "supergroup" ? "group" : type;
-  std::vector<std::string> c{chat_id};
+  auto native = native_chat(chat);
   const bool forum_topic = message.value("is_topic_message", false);
   if (message.contains("message_thread_id")) {
-    if (type != "supergroup")
+    if (chat.at("type") != "supergroup")
       throw std::invalid_argument("topic on non-group chat");
-    auto topic = id(message, "message_thread_id");
-    number(topic, 1, INT32_MAX);
+    const auto topic = positive_int32(message, "message_thread_id");
     // Ordinary supergroup replies also carry a message_thread_id. Only an
     // actual forum-topic message changes the conversation's routing scope.
     // General forum topic (1) remains the canonical main group scope.
-    if (forum_topic && topic != "1") {
-      kind = "topic";
-      c.push_back(topic);
+    if (forum_topic && topic != 1) {
+      native.kind = ConversationKind::Topic;
+      native.topic_id = topic;
     }
   } else if (forum_topic)
     throw std::invalid_argument("missing topic evidence");
-  reference_codec().validate(i);
-  return {i, reference_codec().make<d::ConversationId>(kind, std::move(c))};
+  d::ConversationRef result{i, native};
+  result.validate();
+  return result;
 }
 d::Sender native_sender(const d::BotInstallationRef &installation,
                         const d::Json &j) {
   if (j.contains("sender_chat")) {
-    const auto &chat = j.at("sender_chat");
-    const auto &type = chat.at("type").get_ref<const std::string &>();
-    d::detail::validate_identifier(type, "Telegram sender chat type", 16);
-    const auto native_id = id(chat, "id");
-    d::Json m{
-        {"chat", {{"id", number(native_id, -max_id, max_id)}, {"type", type}}}};
-    return d::ConversationSender{native_conversation(installation, m)};
+    validate_installation(installation);
+    d::ConversationRef sender{installation, native_chat(j.at("sender_chat"))};
+    sender.validate();
+    return d::ConversationSender{std::move(sender)};
   }
   if (j.contains("from"))
     return d::KnownUser{native_user(installation, id(j.at("from"), "id"))};
@@ -298,57 +260,72 @@ d::Sender native_sender(const d::BotInstallationRef &installation,
 d::MessageRef native_message_reference(
     const d::BotInstallationRef &installation, const d::Json &message) {
   return {native_conversation(installation, message),
-          reference_codec().make<d::MessageId>("message",
-                                               {id(message, "message_id")})};
+          d::TelegramMessageId{positive_int32(message, "message_id")}};
+}
+d::MediaKind portable_media_kind(MediaKind kind) {
+  switch (kind) {
+  case MediaKind::Photo:
+  case MediaKind::StickerStatic:
+    return d::MediaKind::Image;
+  case MediaKind::Animation:
+  case MediaKind::StickerWebm:
+  case MediaKind::StickerTgs:
+    return d::MediaKind::Animation;
+  case MediaKind::Video:
+  case MediaKind::VideoNote:
+    return d::MediaKind::Video;
+  case MediaKind::Audio:
+    return d::MediaKind::Audio;
+  case MediaKind::Voice:
+    return d::MediaKind::Voice;
+  case MediaKind::Document:
+    return d::MediaKind::File;
+  }
+  throw std::invalid_argument("invalid Telegram media kind");
 }
 std::optional<d::ReceivedMedia> native_media(const d::BotInstallationRef &i,
                                              const d::Json &message) {
+  constexpr std::pair<const char *, MediaKind> fields[]{
+      {"photo", MediaKind::Photo},       {"animation", MediaKind::Animation},
+      {"video", MediaKind::Video},       {"video_note", MediaKind::VideoNote},
+      {"audio", MediaKind::Audio},       {"voice", MediaKind::Voice},
+      {"document", MediaKind::Document}, {"sticker", MediaKind::StickerStatic}};
   const d::Json *file = nullptr;
-  std::string kind;
-  d::MediaKind mk = d::MediaKind::File;
-  for (const auto key : {"photo", "animation", "video", "video_note", "audio",
-                         "voice", "document", "sticker"})
+  MediaKind kind{};
+  for (const auto &[key, native_kind] : fields)
     if (message.contains(key)) {
-      kind = key;
+      kind = native_kind;
       file = &message.at(key);
       break;
     }
   if (!file)
     return {};
-  if (kind == "photo") {
+  validate_installation(i);
+  if (kind == MediaKind::Photo) {
     if (!file->is_array() || file->empty())
       throw std::invalid_argument("invalid Telegram photo size list");
     file = &file->back();
-    mk = d::MediaKind::Image;
   }
-  if (kind == "animation")
-    mk = d::MediaKind::Animation;
-  if (kind == "video" || kind == "video_note")
-    mk = d::MediaKind::Video;
-  if (kind == "video_note")
-    kind = "video-note";
-  if (kind == "audio")
-    mk = d::MediaKind::Audio;
-  if (kind == "voice")
-    mk = d::MediaKind::Voice;
-  if (kind == "sticker") {
-    kind = file->value("is_video", false)      ? "sticker-webm"
-           : file->value("is_animated", false) ? "sticker-tgs"
-                                               : "sticker-static";
-    mk = kind == "sticker-static" ? d::MediaKind::Image
-                                  : d::MediaKind::Animation;
+  const bool sticker = kind == MediaKind::StickerStatic;
+  if (sticker) {
+    if (file->value("is_video", false))
+      kind = MediaKind::StickerWebm;
+    else if (file->value("is_animated", false))
+      kind = MediaKind::StickerTgs;
   }
   const auto &file_id = file->at("file_id").get_ref<const std::string &>();
-  locator(file_id);
-  std::vector<std::string> c{file_id};
-  if (kind.starts_with("sticker-") && file->contains("emoji") &&
-      !file->at("emoji").get_ref<const std::string &>().empty()) {
-    const auto &emoji = file->at("emoji").get_ref<const std::string &>();
-    d::detail::validate_identifier(emoji, "Telegram sticker emoji", 128);
-    c.push_back(emoji);
+  d::detail::validate_telegram_file_id(file_id);
+  std::optional<std::string> emoji;
+  if (sticker && file->contains("emoji")) {
+    const auto &value = file->at("emoji").get_ref<const std::string &>();
+    if (!value.empty()) {
+      d::detail::validate_native_identifier(value, "Telegram sticker emoji",
+                                            128);
+      emoji = value;
+    }
   }
-  d::ReceivedMedia out{{i, reference_codec().make<d::MediaId>(kind, c)},
-                       mk,
+  d::ReceivedMedia out{{i, d::TelegramMediaId{kind, file_id, std::move(emoji)}},
+                       portable_media_kind(kind),
                        {},
                        std::nullopt,
                        {}};
@@ -356,10 +333,8 @@ std::optional<d::ReceivedMedia> native_media(const d::BotInstallationRef &i,
     if (file->contains("file_unique_id")) {
       const auto &unique_id =
           file->at("file_unique_id").get_ref<const std::string &>();
-      locator(unique_id);
-      out.identity =
-          d::MediaIdentity{i, reference_codec().make<d::MediaIdentityId>(
-                                  "file-unique", {unique_id})};
+      d::detail::validate_telegram_file_id(unique_id);
+      out.identity = d::MediaIdentity{i, d::TelegramFileUniqueId{unique_id}};
     }
   } catch (const std::exception &) {
   }
@@ -411,11 +386,11 @@ std::optional<d::ReceivedMedia> native_media(const d::BotInstallationRef &i,
     } catch (const std::exception &) {
     }
   }
-  if (kind == "sticker-static")
+  if (kind == MediaKind::StickerStatic)
     out.metadata.mime_type = "image/webp";
-  if (kind == "sticker-webm")
+  if (kind == MediaKind::StickerWebm)
     out.metadata.mime_type = "video/webm";
-  if (kind == "sticker-tgs")
+  if (kind == MediaKind::StickerTgs)
     out.metadata.mime_type = "application/x-tgsticker";
   out.validate();
   return out;
@@ -433,13 +408,15 @@ d::MessageReceived normalize_message_impl(const d::BotInstallationRef &i,
   const auto &native_kind = chat.at("type").get_ref<const std::string &>();
   out.context.kind = native_kind == "supergroup" ? "group" : native_kind;
   if (out.context.kind == "group")
-    out.context.group_id = id(chat, "id");
+    out.context.group_id = std::to_string(
+        std::get<d::TelegramConversationId>(out.message.conversation.id)
+            .chat_id);
   if (j.value("is_topic_message", false)) {
-    out.context.topic_id = number(id(j, "message_thread_id"), 1, INT32_MAX);
+    out.context.topic_id = positive_int32(j, "message_thread_id");
     if (const auto reply = j.find("reply_to_message");
         reply != j.end() && reply->contains("message_id"))
-      out.context.topic_root_reply = number(id(*reply, "message_id"), 1,
-                                            INT32_MAX) == *out.context.topic_id;
+      out.context.topic_root_reply =
+          positive_int32(*reply, "message_id") == *out.context.topic_id;
   }
   if (const auto from = j.find("from"); from != j.end()) {
     if (const auto bot = from->find("is_bot"); bot != from->end())
@@ -683,10 +660,9 @@ d::MessageReceived normalize_message_impl(const d::BotInstallationRef &i,
         d::UnsupportedContent{"telegram.edited", std::nullopt});
   if (j.contains("media_group_id")) {
     const auto &album = j.at("media_group_id").get_ref<const std::string &>();
-    d::detail::validate_identifier(album, "Telegram album", 128);
-    out.media_group = d::MediaGroupRef{
-        out.message.conversation,
-        reference_codec().make<d::MediaGroupId>("album", {album})};
+    d::detail::validate_native_identifier(album, "Telegram album", 128);
+    out.media_group =
+        d::MediaGroupRef{out.message.conversation, d::TelegramAlbumId{album}};
   }
   if (j.contains("external_reply"))
     out.reply = d::binding::EvidenceFactory::reply_info(
@@ -704,9 +680,9 @@ d::MessageReceived normalize_message_impl(const d::BotInstallationRef &i,
            r.value("is_topic_message", false)) &&
           native_conversation(i, r) != out.message.conversation)
         throw std::invalid_argument("reply thread mismatch");
-      d::MessageRef target{out.message.conversation,
-                           reference_codec().make<d::MessageId>(
-                               "message", {id(r, "message_id")})};
+      d::MessageRef target{
+          out.message.conversation,
+          d::TelegramMessageId{positive_int32(r, "message_id")}};
       auto author = native_sender(i, r);
       std::optional<d::Sender> known_author;
       if (!std::holds_alternative<d::UnknownSender>(author))
@@ -727,7 +703,7 @@ d::MessageReceived normalize_message_impl(const d::BotInstallationRef &i,
           d::ReplyAvailability::Unavailable);
     }
   }
-  d::binding::validate_native_event(reference_codec(), out);
+  out.validate();
   return out;
 }
 } // namespace
@@ -740,9 +716,7 @@ d::MessageReceived normalize_native_message(
 namespace {
 class Binding final : public core::PlatformAdapter {
 public:
-  const d::binding::NativeReferenceCodec &codec() const override {
-    return reference_codec();
-  }
+  d::Platform platform() const override { return d::Platform::Telegram; }
   d::MessageReceived normalize_message(
       const d::BotInstallationRef &i, const common::MessageEvent &e,
       d::TimePoint t, std::string_view observation) const override {
@@ -756,27 +730,30 @@ public:
   d::ConversationRef configured_conversation(
       const d::BotInstallationRef &installation,
       const d::ConfiguredConversation &target) const override {
-    reference_codec().validate(installation);
+    validate_installation(installation);
     target.validate();
-    std::string kind;
+    auto kind = ConversationKind::Private;
     switch (target.kind) {
     case d::ConfiguredConversationKind::Private:
-      kind = "private";
       break;
     case d::ConfiguredConversationKind::Group:
-      kind = "group";
+      kind = ConversationKind::Group;
       break;
     case d::ConfiguredConversationKind::Channel:
-      kind = "channel";
+      kind = ConversationKind::Channel;
       break;
     }
-    std::vector<std::string> components{target.native_id};
+    std::optional<std::int32_t> topic;
     if (target.topic && *target.topic != 1) {
-      kind = "topic";
-      components.push_back(std::to_string(*target.topic));
+      kind = ConversationKind::Topic;
+      topic = static_cast<std::int32_t>(*target.topic);
     }
-    return {installation,
-            reference_codec().make<d::ConversationId>(kind, components)};
+    d::ConversationRef result{
+        installation,
+        d::TelegramConversationId{
+            kind, number(target.native_id, -max_id, max_id), topic}};
+    result.validate();
+    return result;
   }
 };
 } // namespace
@@ -784,56 +761,39 @@ std::shared_ptr<const core::PlatformAdapter> platform_adapter() {
   static auto binding = std::make_shared<const Binding>();
   return binding;
 }
-UserIdentityView user_identity_view(const d::UserRef &user) {
-  reference_codec().validate(user);
-  return {user,
-          std::stoll(reference_codec().unpack(user.id).components.front())};
-}
-FileObservationView file_observation_view(const d::ReceivedMedia &media) {
+namespace {
+const d::TelegramMediaId &validated_file(const d::ReceivedMedia &media) {
   media.validate();
-  reference_codec().validate(media.media);
-  const auto parts = reference_codec().unpack(media.media.id);
-  const auto kind = parts.kind == "photo" || parts.kind == "sticker-static"
-                        ? d::MediaKind::Image
-                    : parts.kind == "animation" ||
-                            parts.kind == "sticker-webm" ||
-                            parts.kind == "sticker-tgs"
-                        ? d::MediaKind::Animation
-                    : parts.kind == "video" || parts.kind == "video-note"
-                        ? d::MediaKind::Video
-                    : parts.kind == "audio" ? d::MediaKind::Audio
-                    : parts.kind == "voice" ? d::MediaKind::Voice
-                                            : d::MediaKind::File;
-  if (media.kind != kind)
+  validate_installation(media.media.installation);
+  const auto &native = std::get<d::TelegramMediaId>(media.media.id);
+  if (media.kind != portable_media_kind(native.kind))
     throw std::invalid_argument("Telegram file observation kind mismatch");
+  return native;
+}
+} // namespace
+FileObservationView file_observation_view(const d::ReceivedMedia &media) {
+  const auto &native = validated_file(media);
   std::optional<std::string> unique;
-  if (media.identity) {
-    reference_codec().validate(*media.identity);
-    unique = reference_codec().unpack(media.identity->id).components.front();
-  }
-  return {media.media, media.identity, parts.components.front(),
-          std::move(unique)};
+  if (media.identity)
+    unique = std::get<d::TelegramFileUniqueId>(media.identity->id).id;
+  return {media.media, media.identity, native.file_id, std::move(unique)};
 }
-
-std::optional<StickerView> sticker_view(const d::ReceivedMedia &m) {
-  // A structurally valid ReceivedMedia can still pair the wrong portable kind
-  // or an invalid stable identity with a valid native locator. Apply the same
-  // owning validation as the original-file observation before projecting it.
-  (void)file_observation_view(m);
-  auto p = reference_codec().unpack(m.media.id);
-  if (!p.kind.starts_with("sticker-"))
+std::optional<StickerView> sticker_view(const d::ReceivedMedia &media) {
+  const auto &native = validated_file(media);
+  switch (native.kind) {
+  case MediaKind::StickerStatic:
+    return StickerView{media, StickerFormat::StaticWebp, native.sticker_emoji};
+  case MediaKind::StickerWebm:
+    return StickerView{media, StickerFormat::VideoWebm, native.sticker_emoji};
+  case MediaKind::StickerTgs:
+    return StickerView{media, StickerFormat::AnimatedTgs, native.sticker_emoji};
+  default:
     return {};
-  return StickerView{m,
-                     p.kind == "sticker-static" ? StickerFormat::StaticWebp
-                     : p.kind == "sticker-webm" ? StickerFormat::VideoWebm
-                                                : StickerFormat::AnimatedTgs,
-                     p.components.size() == 2 ? std::optional{p.components[1]}
-                                              : std::nullopt};
+  }
 }
-std::optional<d::ReceivedMedia> video_note_view(const d::ReceivedMedia &m) {
-  (void)file_observation_view(m);
-  if (reference_codec().unpack(m.media.id).kind == "video-note")
-    return m;
+std::optional<d::ReceivedMedia> video_note_view(const d::ReceivedMedia &media) {
+  if (validated_file(media).kind == MediaKind::VideoNote)
+    return media;
   return {};
 }
 std::optional<MessageUpdateObservation> message_update_observation(
@@ -889,7 +849,7 @@ std::optional<d::MessageUpdated> message_update_view(
   message.validate();
   // The marker is not a platform identity or authorization proof. Reject a
   // foreign or natively invalid source before exposing a Telegram update view.
-  reference_codec().validate(message.message);
+  validate_installation(message.message.conversation.installation);
   for (const auto &block : message.body)
     if (const auto *marker = std::get_if<d::UnsupportedContent>(&block);
         marker && marker->category == "telegram.edited")
@@ -900,19 +860,22 @@ void validate_topic_result(const CreateTopicRequest &request,
                            const TopicReceipt &result) {
   request.validate();
   result.validate();
-  reference_codec().validate(request.parent);
-  reference_codec().validate(result.conversation);
-  const auto parent = reference_codec().unpack(request.parent.id);
-  const auto topic = reference_codec().unpack(result.conversation.id);
+  validate_installation(request.parent.installation);
+  validate_installation(result.conversation.installation);
+  const auto &parent = std::get<d::TelegramConversationId>(request.parent.id);
+  const auto &topic =
+      std::get<d::TelegramConversationId>(result.conversation.id);
   if (result.conversation.installation != request.parent.installation ||
-      parent.kind != "group" || topic.kind != "topic" ||
-      parent.components[0] != topic.components[0])
+      parent.kind != ConversationKind::Group ||
+      topic.kind != ConversationKind::Topic || parent.chat_id != topic.chat_id)
     throw std::invalid_argument(
         "topic receipt does not belong to the requested parent");
 }
 bool is_topic_conversation(const d::ConversationRef &conversation) {
-  reference_codec().validate(conversation);
-  return reference_codec().unpack(conversation.id).kind == "topic";
+  conversation.validate();
+  validate_installation(conversation.installation);
+  return std::get<d::TelegramConversationId>(conversation.id).kind ==
+         ConversationKind::Topic;
 }
 
 } // namespace obcx::telegram::bot

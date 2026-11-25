@@ -14,8 +14,8 @@ OneBot11EventIngressComponent::OneBot11EventIngressComponent(
                           .platform = "qq"})),
       standard_events_(
           obcx::onebot11::bot::standard::detail::StandardEventAccess::create(
-              std::move(executor), {std::move(installation_id),
-                                    obcx::bot::SurfaceId{"onebot11.qq"}})) {}
+              std::move(executor),
+              {obcx::bot::Platform::OneBot11, std::move(installation_id)})) {}
 
 auto OneBot11EventIngressComponent::descriptor() const -> ComponentDescriptor {
   return {
@@ -46,7 +46,7 @@ void OneBot11EventIngressComponent::install_capabilities(
       ComponentId{"onebot11.event-ingress"},
       CapabilityId{std::string{ActorServiceContributor::capability_id}},
       obcx::onebot11::bot::standard::detail::make_actor_service_contributor(
-          {events_->context().installation_id, events_->context().surface},
+          {obcx::bot::Platform::OneBot11, events_->context().installation_id},
           standard_events_));
 }
 

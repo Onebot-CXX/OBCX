@@ -67,7 +67,7 @@ public:
       const obcx::bot::BotInstallationRef &installation,
       std::string_view sender) const -> bool override {
     try {
-      reference_codec().validate(installation);
+      validate_installation(installation);
       if (sender.empty() || sender.size() > 20)
         return false;
       // The projector retains canonical signed 'from' bytes for ACLs even
@@ -122,8 +122,8 @@ public:
           event.raw.at("message_id") != message_id)
         throw std::invalid_argument("command archive identity mismatch");
       const auto binding = platform_adapter();
-      binding->codec().validate(installation);
-      bot_model::binding::validate_native_event(binding->codec(), source);
+      validate_installation(installation);
+      source.validate();
       std::optional<std::int64_t> topic;
       if (event.payload.contains("topic_id")) {
         const auto &value = event.payload.at("topic_id");
@@ -158,44 +158,38 @@ public:
           {kind == "group" ? bot_model::ConfiguredConversationKind::Group
                            : bot_model::ConfiguredConversationKind::Private,
            kind == "group" ? group : sender, topic});
-      const bot_model::MessageRef expected{
-          conversation,
-          binding->codec().make<bot_model::MessageId>("message", {message_id})};
       if (native_conversation(installation, event.raw) != conversation ||
-          source.message != expected ||
+          source.message.conversation != conversation ||
+          std::to_string(
+              std::get<bot_model::TelegramMessageId>(source.message.id).id) !=
+              message_id ||
           (kind == "group" && event.raw.at("group_id") != group) ||
           (kind == "private" && event.raw.contains("group_id") &&
            !event.raw.at("group_id").is_null()))
         throw std::invalid_argument("Telegram typed command source mismatch");
-      const auto native_id = [](const bot_model::Json &value) {
-        if (!value.is_number_integer() ||
-            (value.is_number_unsigned() &&
-             value.get<std::uint64_t>() > INT64_MAX))
-          throw std::invalid_argument("invalid Telegram sender identity");
-        return std::to_string(value.get<std::int64_t>());
-      };
       // ACL identity follows the observed 'from' bytes even when sender_chat
       // is the author. Never turn a display-only identity into a UserRef.
-      const auto display_sender = event.raw.contains("from")
-                                      ? native_id(event.raw.at("from").at("id"))
-                                      : std::string{};
-      if (display_sender != sender)
+      const auto &display_id = event.raw.at("from").at("id");
+      if (!display_id.is_number_integer() ||
+          (display_id.is_number_unsigned() &&
+           display_id.get<std::uint64_t>() > INT64_MAX) ||
+          std::to_string(display_id.get<std::int64_t>()) != sender)
         throw std::invalid_argument("Telegram compatibility sender mismatch");
-      if (event.raw.contains("sender_chat")) {
+      const auto expected_sender = native_sender(installation, event.raw);
+      if (const auto *user =
+              std::get_if<bot_model::KnownUser>(&expected_sender)) {
+        const auto *actual = std::get_if<bot_model::KnownUser>(&source.sender);
+        if (!actual || actual->user != user->user)
+          throw std::invalid_argument("Telegram user sender mismatch");
+      } else if (const auto *chat_sender =
+                     std::get_if<bot_model::ConversationSender>(
+                         &expected_sender)) {
         const auto *actual =
             std::get_if<bot_model::ConversationSender>(&source.sender);
-        const auto expected = native_conversation(
-            installation,
-            bot_model::Json{{"chat", event.raw.at("sender_chat")}});
-        if (!actual || actual->conversation != expected)
+        if (!actual || actual->conversation != chat_sender->conversation)
           throw std::invalid_argument("Telegram conversation sender mismatch");
-      } else if (event.raw.contains("from")) {
-        const auto *actual = std::get_if<bot_model::KnownUser>(&source.sender);
-        if (!actual || actual->user != native_user(installation, sender))
-          throw std::invalid_argument("Telegram user sender mismatch");
-      } else if (!std::holds_alternative<bot_model::UnknownSender>(
-                     source.sender)) {
-        throw std::invalid_argument("Telegram unknown sender mismatch");
+      } else {
+        throw std::invalid_argument("Telegram command sender unavailable");
       }
       return bot_model::BotOperationResult<core::CommandSourceProjection>::
           success({std::move(source),
@@ -255,8 +249,8 @@ public:
     const auto chat = string_field("chat_id");
     const auto kind = string_field("message_type");
     const obcx::bot::BotInstallationRef installation{
-        .installation_id = event.source_bot,
-        .surface = obcx::bot::SurfaceId{"telegram.bot_api"}};
+        .platform = obcx::bot::Platform::Telegram,
+        .installation_id = event.source_bot};
     try {
       const auto message =
           event.payload.at("message").get<obcx::bot::MessageReceived>();

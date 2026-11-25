@@ -369,8 +369,8 @@ private:
       std::type_index result_type,
       std::optional<SendEvidenceAdmission> admission)
       -> boost::asio::awaitable<StructuredOperationCompletion>;
-  static void validate_native_admission(const State &state,
-                                        const bot::OperationEnvelope &envelope);
+  static void validate_request_admission(
+      const State &state, const bot::OperationEnvelope &envelope);
   static auto invoke_structured_owned(
       std::shared_ptr<State> state, bot::OperationEnvelope envelope,
       std::type_index result_type,

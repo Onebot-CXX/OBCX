@@ -1,4 +1,4 @@
-#include "onebot11/bot/platform_adapter.hpp"
+#include "native_refs.hpp"
 #include "standard_composition_codec.hpp"
 #include "standard_content_budget.hpp"
 #include "standard_event_action_codec.hpp"
@@ -49,11 +49,12 @@ auto source_target(const EventActionHandle &h) -> obcx::bot::ConversationRef {
   require(group || c.source == EventActionSource::PrivateMessage);
   auto id = source_number(h, group ? "group_id" : "user_id");
   require(id > 0);
-  QqPlatformAdapter binding;
-  binding.codec().validate(c.installation);
+  obcx::onebot11::bot::detail::validate_onebot(c.installation);
   return {c.installation,
-          binding.codec().make<obcx::bot::ConversationId>(
-              group ? "group" : "private", {std::to_string(id)})};
+          obcx::bot::OneBotConversationId{
+              group ? obcx::bot::OneBotConversationId::Kind::Group
+                    : obcx::bot::OneBotConversationId::Kind::Private,
+              id}};
 }
 template <typename Request>
 void preflight_event_action(const Request &r, ContentBudget &b) {
@@ -93,18 +94,16 @@ void quick_reply(Json *out, const Operation &op, const EventActionHandle &h,
   if (!op.reply)
     return;
   const auto target = source_target(h);
-  QqPlatformAdapter binding;
   // operation.reply is at depth two, unlike ordinary message parameters.
   // Both paths use the same ledger and authoritative composition preflight.
   b.string("reply");
   if (out) {
-    auto encoded = encode_composition(*op.reply, target, binding.codec(), b, 2);
+    auto encoded = encode_composition(*op.reply, target, b, 2);
     if (encoded.message.is_string())
       require(op.auto_escape.value_or(false) == encoded.auto_escape);
     (*out)["reply"] = std::move(encoded.message);
   } else {
-    const bool auto_escape =
-        validate_composition(*op.reply, target, binding.codec(), b, 2);
+    const bool auto_escape = validate_composition(*op.reply, target, b, 2);
     const bool string_reply =
         auto_escape ||
         std::get<Composition>(*op.reply).sequences.front().encoding ==

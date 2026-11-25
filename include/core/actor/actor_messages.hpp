@@ -168,12 +168,33 @@ struct SourceMessageIdentity {
   std::string conversation_id;
   std::string message_id;
 
+  static auto from_message(const bot::MessageRef &message)
+      -> SourceMessageIdentity {
+    message.validate();
+    const auto &conversation = message.conversation;
+    const auto native_message_id = std::visit(
+        [](const auto &id) -> std::int64_t { return id.id; }, message.id);
+    if (const auto *qq =
+            std::get_if<bot::OneBotConversationId>(&conversation.id))
+      return {"qq", conversation.installation.installation_id,
+              (qq->kind == bot::OneBotConversationId::Kind::Group
+                   ? "group:"
+                   : "private:") +
+                  std::to_string(qq->id),
+              std::to_string(native_message_id)};
+    const auto &telegram =
+        std::get<bot::TelegramConversationId>(conversation.id);
+    return {"telegram", conversation.installation.installation_id,
+            "chat:" + std::to_string(telegram.chat_id),
+            std::to_string(native_message_id)};
+  }
+
   void validate(const bot::MessageReceived &message) const {
-    if (source_platform.empty() || source_bot.empty() ||
-        conversation_id.empty() || message_id.empty() ||
-        source_bot != message.message.conversation.installation.installation_id)
+    if (*this != from_message(message.message))
       throw std::invalid_argument("MessageStored source identity mismatch");
   }
+
+  auto operator==(const SourceMessageIdentity &) const -> bool = default;
 };
 
 struct MessageStored {
@@ -182,6 +203,7 @@ struct MessageStored {
   // Current typed notification wire snapshot, never a native event archive.
   common::json payload;
 
+  static constexpr unsigned wire_schema = 3;
   using obcx_bot_json_factory = void;
   static auto from_json(const common::json &document) -> MessageStored {
     bot::detail::validate_bot_wire(document);
@@ -189,7 +211,8 @@ struct MessageStored {
                                    {"schema", "source_platform", "source_bot",
                                     "conversation_id", "message_id",
                                     "message"});
-    if (bot::detail::bounded_unsigned(document.at("schema"), 2) != 2)
+    if (!document.at("schema").is_number_integer() ||
+        document.at("schema") != wire_schema)
       throw std::invalid_argument("unsupported MessageStored schema");
     auto message = document.at("message").get<bot::MessageReceived>();
     if (message.context.kind.empty())
@@ -203,15 +226,13 @@ struct MessageStored {
         document.at("conversation_id").get_ref<const std::string &>();
     const auto &message_id =
         document.at("message_id").get_ref<const std::string &>();
-    // The source bot must equal the already bounded installation name. Check
-    // borrowed strings before materializing any owned source identity.
-    if (source_platform.empty() || source_bot.empty() ||
-        conversation_id.empty() || message_id.empty() ||
-        source_bot != message.message.conversation.installation.installation_id)
+    auto source = SourceMessageIdentity::from_message(message.message);
+    if (source_platform != source.source_platform ||
+        source_bot != source.source_bot ||
+        conversation_id != source.conversation_id ||
+        message_id != source.message_id)
       throw std::invalid_argument("MessageStored source identity mismatch");
-    return {{source_platform, source_bot, conversation_id, message_id},
-            std::move(message),
-            document};
+    return {std::move(source), std::move(message), document};
   }
 };
 
@@ -221,7 +242,7 @@ inline void to_json(common::json &document, const MessageStored &message) {
   if (message.message.context.kind.empty())
     throw std::invalid_argument(
         "MessageStored requires current source context");
-  common::json encoded = {{"schema", 2},
+  common::json encoded = {{"schema", MessageStored::wire_schema},
                           {"source_platform", message.source.source_platform},
                           {"source_bot", message.source.source_bot},
                           {"conversation_id", message.source.conversation_id},

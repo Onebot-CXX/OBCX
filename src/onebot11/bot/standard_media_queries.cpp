@@ -1,3 +1,4 @@
+#include "native_refs.hpp"
 #include "standard_media_query_codec.hpp"
 
 #include "standard_service_codec.hpp"
@@ -32,7 +33,7 @@ using Json = detail::QueryJson;
 }
 void installation(const bot_model::BotInstallationRef &scope) {
   scope.validate();
-  if (scope.surface.value() != "onebot11.qq")
+  if (scope.platform != obcx::bot::Platform::OneBot11)
     malformed();
 }
 void require_access(SensitiveUse use) {
@@ -68,7 +69,6 @@ public:
     node(depth + 1);
     text(value.installation_id);
     node(depth + 1);
-    text(value.surface.value());
   }
   void selector(const bot_model::BotInstallationRef &value,
                 std::string_view filename, std::size_t depth) {
@@ -183,8 +183,7 @@ auto MediaQuerySelectors::import_record(
 namespace detail {
 auto encode_get_image(const GetImageParameters &p,
                       const bot_model::BotInstallationRef &expected,
-                      const QueryNativeCodec &codec, const ValueLimits &limits)
-    -> QueryJson {
+                      const ValueLimits &limits) -> QueryJson {
   MediaQueryBudget budget{limits};
   const auto &filename = MediaQuerySelectorAccess::filename(p.image);
   budget.node(0);
@@ -195,7 +194,7 @@ auto encode_get_image(const GetImageParameters &p,
   budget.node(1);
   budget.text(filename);
   installation(expected);
-  codec.validate(expected);
+  obcx::onebot11::bot::detail::validate_onebot(expected);
   if (p.image.installation() != expected)
     malformed();
   auto result = QueryJson::object();
@@ -213,8 +212,7 @@ auto decode_get_image_data(const QueryJson &data, const ValueLimits &limits)
 }
 auto encode_get_record(const GetRecordParameters &p,
                        const bot_model::BotInstallationRef &expected,
-                       const QueryNativeCodec &codec, const ValueLimits &limits)
-    -> QueryJson {
+                       const ValueLimits &limits) -> QueryJson {
   MediaQueryBudget budget{limits};
   const auto &filename = MediaQuerySelectorAccess::filename(p.record);
   budget.node(0);
@@ -230,7 +228,7 @@ auto encode_get_record(const GetRecordParameters &p,
   budget.node(1);
   budget.text(format);
   installation(expected);
-  codec.validate(expected);
+  obcx::onebot11::bot::detail::validate_onebot(expected);
   if (p.record.installation() != expected)
     malformed();
   auto result = QueryJson::object();

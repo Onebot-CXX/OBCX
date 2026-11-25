@@ -17,7 +17,7 @@ struct ConversationSender {
 struct UnknownSender {};
 using Sender = std::variant<KnownUser, ConversationSender, UnknownSender>;
 struct UnresolvedMention {
-  // Owning codec supplies the same comparison spelling as SelfInfo.username.
+  // Owning platform supplies the same comparison spelling as SelfInfo.username.
   std::string username;
   void validate() const {
     detail::validate_identifier(username, "mention username", 1024);
@@ -69,7 +69,7 @@ struct MediaGroupRef {
   MediaGroupId id;
   void validate() const {
     conversation.validate();
-    id.validate_surface(conversation.installation.surface);
+    detail::validate_scoped_id(conversation.installation.platform, id);
   }
   auto operator==(const MediaGroupRef &) const -> bool = default;
 };
@@ -219,6 +219,10 @@ inline void validate_received_text(const ReceivedRichText &text,
           if constexpr (std::same_as<std::decay_t<decltype(v)>, Mention>) {
             if (v.user.installation != installation)
               throw std::invalid_argument("received mention scope mismatch");
+          } else if constexpr (std::same_as<std::decay_t<decltype(v)>,
+                                            UnresolvedMention>) {
+            detail::validate_canonical_username(installation.platform,
+                                                v.username);
           }
         },
         span);

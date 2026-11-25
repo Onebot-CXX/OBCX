@@ -3,6 +3,7 @@
 #include "core/bot/bot_event_components.hpp"
 #include "network/http_call.hpp"
 #include "onebot11/bot/platform_adapter.hpp"
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -16,14 +17,9 @@
 
 namespace obcx::onebot11::bot::detail {
 
-[[nodiscard]] auto is_received_media_kind(std::string_view kind) -> bool;
-void validate_received_media_token(std::string_view token);
-
 // This separate vocabulary addresses public, bundled bytes, not an expiring
 // receipt, a provider locator, or evidence about the source message.
-inline constexpr char catalog_face_media_kind[] = "catalog-face";
-inline constexpr char catalog_face_gif_kind[] = "catalog-face-gif";
-auto read_catalog_face(std::string id, bool animated,
+auto read_catalog_face(std::uint32_t id, bool animated,
                        std::uint64_t maximum_bytes,
                        network::detail::HttpDeadline deadline)
     -> boost::asio::awaitable<
@@ -36,7 +32,6 @@ public:
   ReceivedMediaStore(obcx::bot::BotInstallationRef installation,
                      std::shared_ptr<core::SelfIdentityCache> identity,
                      std::weak_ptr<core::BotEventCapability> ingress,
-                     std::shared_ptr<const QqPlatformAdapter> binding,
                      std::size_t maximum_entries,
                      std::size_t maximum_retained_text_bytes);
   ~ReceivedMediaStore();
@@ -65,13 +60,14 @@ public:
 
 private:
   struct Receipt;
-  auto capture(std::string_view kind, std::string_view url,
-               const core::SelfIdentityOrigin &origin,
+  auto capture(obcx::bot::OneBotReceivedReceiptId::Kind kind,
+               std::string_view url, const core::SelfIdentityOrigin &origin,
                const std::optional<obcx::bot::UserRef> &observed_user,
                const obcx::bot::MessageRef &source, std::size_t ordinal,
                std::optional<std::uint64_t> declared_size,
                std::optional<obcx::bot::MediaMetadata> query_metadata,
-               std::optional<std::size_t> query_node) -> std::string;
+               std::optional<std::size_t> query_node)
+      -> obcx::bot::OneBotReceivedReceiptId;
   static auto read_owned(std::shared_ptr<Receipt> receipt,
                          std::shared_ptr<core::SelfIdentityCache> identity,
                          std::weak_ptr<core::BotEventCapability> ingress,
@@ -84,14 +80,14 @@ private:
   const obcx::bot::BotInstallationRef installation_;
   const std::shared_ptr<core::SelfIdentityCache> identity_;
   const std::weak_ptr<core::BotEventCapability> ingress_;
-  const std::shared_ptr<const QqPlatformAdapter> binding_;
   const std::size_t maximum_entries_;
   const std::size_t maximum_retained_text_bytes_;
-  const std::string store_uuid_;
+  const std::array<std::uint8_t, 16> store_uuid_;
   mutable std::mutex mutex_;
   std::uint64_t sequence_{};
   std::size_t retained_text_bytes_{};
-  std::map<std::string, std::shared_ptr<Receipt>, std::less<>> receipts_;
+  std::map<obcx::bot::OneBotReceivedReceiptId, std::shared_ptr<Receipt>>
+      receipts_;
   std::deque<std::shared_ptr<Receipt>> fifo_;
 };
 } // namespace obcx::onebot11::bot::detail

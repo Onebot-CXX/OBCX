@@ -230,7 +230,8 @@ endif()
 set_target_properties(
   obcx_core PROPERTIES POSITION_INDEPENDENT_CODE ON
                        OBCX_SDK_VERSION "${PROJECT_VERSION}"
-                       EXPORT_PROPERTIES OBCX_SDK_VERSION
+                       OBCX_ACTOR_ABI_GENERATION 3
+                       EXPORT_PROPERTIES "OBCX_SDK_VERSION;OBCX_ACTOR_ABI_GENERATION"
                        INSTALL_RPATH_USE_LINK_PATH TRUE)
 
 # Alias target for consistent usage (in-tree and installed)
@@ -273,6 +274,7 @@ install(TARGETS obcx_core bot_common_sdk bot_onebot11_sdk bot_telegram_sdk
 install(FILES
     ${CMAKE_SOURCE_DIR}/include/common/config_snapshot.hpp
     ${CMAKE_SOURCE_DIR}/include/common/bot_installation_metadata.hpp
+    ${CMAKE_SOURCE_DIR}/include/common/failure_streak.hpp
     ${CMAKE_SOURCE_DIR}/include/common/json_utils.hpp
     ${CMAKE_SOURCE_DIR}/include/common/logger.hpp
     ${CMAKE_SOURCE_DIR}/include/common/message_type.hpp

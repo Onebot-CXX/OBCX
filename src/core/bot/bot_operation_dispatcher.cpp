@@ -91,7 +91,8 @@ void BotOperationDispatcher::register_endpoint(
   }
   const auto installation = endpoint->installation();
   installation.validate();
-  if (!state_->surface_registered(installation.surface)) {
+  if (!state_->surface_registered(
+          bot::surface_for_platform(installation.platform))) {
     throw std::invalid_argument("operation endpoint surface is not registered");
   }
   const auto supported = endpoint->supported_actions(installation);

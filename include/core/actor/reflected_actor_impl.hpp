@@ -464,7 +464,7 @@ public:
       "OBCX_ACTOR_EXPORT_V2_REQUIRES_REFLECTED_ACTOR");                        \
   extern "C" {                                                                 \
   auto obcx_get_actor_abi_generation() -> std::uint32_t {                      \
-    return ::obcx::core::OBCX_ACTOR_ABI_GENERATION_V2;                         \
+    return ::obcx::core::OBCX_ACTOR_ABI_GENERATION_V3;                         \
   }                                                                            \
   void *obcx_create_actor_v2() {                                               \
     try {                                                                      \

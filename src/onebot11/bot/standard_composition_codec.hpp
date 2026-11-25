@@ -26,21 +26,16 @@ auto composition_scratch_bytes(std::size_t sequence_count) -> std::size_t;
 // uses the same borrowed/derived-value checks without materializing JSON/CQ.
 // The returned bool is the authoritative auto_escape value.
 auto validate_composition(const MessageInput &,
-                          const obcx::bot::ConversationRef &,
-                          const obcx::bot::binding::NativeReferenceCodec &,
-                          ContentBudget &, std::size_t message_depth) -> bool;
+                          const obcx::bot::ConversationRef &, ContentBudget &,
+                          std::size_t message_depth) -> bool;
 auto encode_composition(const MessageInput &,
-                        const obcx::bot::ConversationRef &,
-                        const obcx::bot::binding::NativeReferenceCodec &,
-                        ContentBudget &, std::size_t message_depth)
+                        const obcx::bot::ConversationRef &, ContentBudget &,
+                        std::size_t message_depth) -> EncodedContent;
+auto encode_composition(const MessageInput &,
+                        const obcx::bot::ConversationRef &, ContentBudget &)
     -> EncodedContent;
 auto encode_composition(const MessageInput &,
-                        const obcx::bot::ConversationRef &,
-                        const obcx::bot::binding::NativeReferenceCodec &,
-                        ContentBudget &) -> EncodedContent;
-auto encode_composition(const MessageInput &,
-                        const obcx::bot::ConversationRef &,
-                        const obcx::bot::binding::NativeReferenceCodec &,
-                        const ValueLimits &) -> EncodedContent;
+                        const obcx::bot::ConversationRef &, const ValueLimits &)
+    -> EncodedContent;
 
 } // namespace obcx::onebot11::bot::standard::detail

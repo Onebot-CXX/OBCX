@@ -12,6 +12,7 @@ excludes = [
   ".cache/**",
   ".worktrees/**",
   "build*/**",
+  "local_config/**",  # Live operator configuration, not repository sources.
   "**/.git/**",
   "**/.cache/**",
   "**/.worktrees/**",

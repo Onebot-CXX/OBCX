@@ -1,4 +1,5 @@
 #include "core/bot/gateway_codec.hpp"
+#include "native_refs.hpp"
 #include "standard_lookup_codec.hpp"
 #include "standard_service_codec.hpp"
 #include <cmath>
@@ -516,7 +517,6 @@ void lookup_scope(const obcx::bot::BotInstallationRef &scope,
   budget.node(2);
   budget.node(2);
   budget.text(scope.installation_id);
-  budget.text(scope.surface.value());
   scope.validate();
 }
 void lookup_visit_content(const DetachedContent &, LookupBudget &, std::size_t);
@@ -728,9 +728,9 @@ void lookup_forward_nodes(const DetachedContent &content) {
 
 auto decode_get_msg(const QueryJson &data,
                     const GetMessageParameters &parameters,
-                    const QueryNativeCodec &codec, const ValueLimits &limits)
-    -> DetachedMessage {
-  codec.validate(parameters.message.installation());
+                    const ValueLimits &limits) -> DetachedMessage {
+  obcx::onebot11::bot::detail::validate_onebot(
+      parameters.message.installation());
   LookupBudget budget{limits};
   budget.inspect(
       data,
@@ -762,10 +762,10 @@ auto decode_get_msg(const QueryJson &data,
 }
 auto decode_get_forward_msg(const QueryJson &data,
                             const GetForwardMessageParameters &parameters,
-                            const QueryNativeCodec &codec,
                             const ValueLimits &limits)
     -> DetachedForwardMessage {
-  codec.validate(parameters.forward.installation());
+  obcx::onebot11::bot::detail::validate_onebot(
+      parameters.forward.installation());
   LookupBudget budget{limits};
   budget.inspect(data, 0);
   if (!data.is_object() || !data.at("message").is_array())

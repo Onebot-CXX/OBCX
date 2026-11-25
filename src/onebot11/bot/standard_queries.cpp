@@ -1,8 +1,8 @@
+#include "native_refs.hpp"
 #include "standard_query_codec.hpp"
 
 #include "standard_service_codec.hpp"
 
-#include <charconv>
 #include <initializer_list>
 #include <stdexcept>
 #include <type_traits>
@@ -27,7 +27,6 @@ public:
 namespace {
 namespace bot_model = obcx::bot;
 using Json = detail::QueryJson;
-using Codec = detail::QueryNativeCodec;
 
 [[noreturn]] void malformed() {
   throw std::invalid_argument("invalid standard query value");
@@ -37,13 +36,8 @@ using Codec = detail::QueryNativeCodec;
 }
 void installation(const bot_model::BotInstallationRef &value) {
   value.validate();
-  if (value.surface.value() != "onebot11.qq")
+  if (value.platform != obcx::bot::Platform::OneBot11)
     malformed();
-}
-void installation(const bot_model::BotInstallationRef &value,
-                  const Codec &codec) {
-  installation(value);
-  codec.validate(value);
 }
 
 // Bot-style accounting: every tree node, string and object key is charged,
@@ -97,35 +91,20 @@ public:
     node(depth + 1);
     text(value.installation_id);
     node(depth + 1);
-    text(value.surface.value());
   }
   template <class Ref> void reference(const Ref &value, std::size_t depth) {
     node(depth);
     scope(value.installation, depth + 1);
     node(depth + 1);
-    text(value.id.serialized());
   }
 
   void native_reference(const bot_model::BotInstallationRef &value,
-                        std::int64_t id, std::string_view tag,
-                        std::string_view kind, std::size_t depth) {
+                        std::int64_t id, std::size_t depth) {
     if (id <= 0)
       malformed();
     node(depth);
     scope(value, depth + 1);
     node(depth + 1);
-    char decimal[20];
-    const auto [end, error] =
-        std::to_chars(decimal, decimal + sizeof(decimal), id);
-    if (error != std::errc{})
-      malformed();
-    // Existing bot_ids.hpp encode_opaque: obcx1:<tag>: plus hex of
-    // three length-prefixed fields (surface, kind, one decimal component).
-    // Charge its ASCII string before the codec allocates the retained ID.
-    const auto size = 6 + tag.size() + 1 +
-                      2 * (12 + value.surface.value().size() + kind.size() +
-                           static_cast<std::size_t>(end - decimal));
-    text_size(size);
   }
 
 private:
@@ -134,8 +113,8 @@ private:
   std::size_t nodes_{};
 };
 
-// Borrowed shape only: caller bounds must precede validation/unpack, which
-// may allocate. The same ledger later charges retained/generated values.
+// Charge borrowed values before validation and before copying the output.
+// The same ledger later charges retained/generated values.
 void preflight_selector(const bot_model::BotInstallationRef &scope,
                         QueryBudget &budget, std::size_t depth) {
   budget.node(depth);
@@ -280,49 +259,42 @@ auto optional(const Json &object, std::string_view key, Read read)
   return read(object, key);
 }
 
-auto native_id(const auto &ref, const Codec &codec, std::string_view kind)
-    -> std::int64_t {
-  installation(ref.installation, codec);
-  codec.validate(ref);
-  const auto parts = codec.unpack(ref.id);
-  if (parts.kind != kind || parts.components.size() != 1)
+auto native_id(const bot_model::UserRef &ref) -> std::int64_t {
+  obcx::onebot11::bot::detail::validate_onebot(ref);
+  return std::get<bot_model::OneBotUserId>(ref.id).id;
+}
+auto native_id(const bot_model::ConversationRef &ref) -> std::int64_t {
+  const auto &id = obcx::onebot11::bot::detail::conversation_id(ref);
+  if (id.kind != bot_model::OneBotConversationId::Kind::Group)
     malformed();
-  const auto &value = parts.components.front();
-  std::int64_t result{};
-  const auto [end, error] =
-      std::from_chars(value.data(), value.data() + value.size(), result);
-  if (error != std::errc{} || end != value.data() + value.size() ||
-      result <= 0 || std::to_string(result) != value)
-    malformed();
-  return result;
+  return id.id;
 }
 void member_scope(const bot_model::ConversationRef &group,
                   const bot_model::UserRef &user) {
   if (group.installation != user.installation)
     malformed();
 }
-auto user(const Json &value, const bot_model::BotInstallationRef &scope,
-          const Codec &codec) -> bot_model::UserRef {
+auto user(const Json &value, const bot_model::BotInstallationRef &scope)
+    -> bot_model::UserRef {
   const auto id = integer(value, "user_id");
   if (id <= 0)
     malformed();
-  bot_model::UserRef result{
-      scope, codec.make<bot_model::UserId>("user", {std::to_string(id)})};
+  bot_model::UserRef result{scope, bot_model::OneBotUserId{id}};
   return result;
 }
-auto group(const Json &value, const bot_model::BotInstallationRef &scope,
-           const Codec &codec) -> bot_model::ConversationRef {
+auto group(const Json &value, const bot_model::BotInstallationRef &scope)
+    -> bot_model::ConversationRef {
   const auto id = integer(value, "group_id");
   if (id <= 0)
     malformed();
   bot_model::ConversationRef result{
-      scope,
-      codec.make<bot_model::ConversationId>("group", {std::to_string(id)})};
+      scope, bot_model::OneBotConversationId{
+                 bot_model::OneBotConversationId::Kind::Group, id}};
   return result;
 }
-auto group_info(const Json &value, const bot_model::BotInstallationRef &scope,
-                const Codec &codec) -> GroupInfo {
-  return {group(value, scope, codec), text(value, "group_name"),
+auto group_info(const Json &value, const bot_model::BotInstallationRef &scope)
+    -> GroupInfo {
+  return {group(value, scope), text(value, "group_name"),
           int32(value, "member_count"), int32(value, "max_member_count")};
 }
 auto member_fields(const Json &v) -> MemberFields {
@@ -363,14 +335,12 @@ void project_text(const Json &value, std::string_view key, QueryBudget &budget,
 }
 void project_user(const Json &value, const bot_model::BotInstallationRef &scope,
                   QueryBudget &budget, std::size_t depth) {
-  budget.native_reference(scope, integer(value, "user_id"), "user", "user",
-                          depth);
+  budget.native_reference(scope, integer(value, "user_id"), depth);
 }
 void project_group(const Json &value,
                    const bot_model::BotInstallationRef &scope,
                    QueryBudget &budget, std::size_t depth) {
-  budget.native_reference(scope, integer(value, "group_id"), "conversation",
-                          "group", depth);
+  budget.native_reference(scope, integer(value, "group_id"), depth);
 }
 void project_group_info(const Json &value,
                         const bot_model::BotInstallationRef &scope,
@@ -398,7 +368,7 @@ void project_honor_entry(const Json &value,
   }
 }
 auto honor_list(const Json &data, std::string_view key,
-                const bot_model::BotInstallationRef &scope, const Codec &codec)
+                const bot_model::BotInstallationRef &scope)
     -> std::optional<std::vector<HonorEntry>> {
   if (!data.contains(key))
     return std::nullopt;
@@ -407,7 +377,7 @@ auto honor_list(const Json &data, std::string_view key,
   result.reserve(values.size());
   for (const auto &entry : values)
     result.push_back(
-        {user(entry, scope, codec), text(entry, "nickname"),
+        {user(entry, scope), text(entry, "nickname"),
          detail::SensitiveValueFactory::text(text(entry, "avatar")),
          text(entry, "description")});
   return result;
@@ -495,13 +465,13 @@ auto QuerySelectors::export_forward(const ForwardSelector &value,
 namespace detail {
 auto encode_get_msg(const GetMessageParameters &p,
                     const bot_model::BotInstallationRef &expected,
-                    const Codec &codec, const ValueLimits &limits) -> Json {
+                    const ValueLimits &limits) -> Json {
   QueryBudget budget{limits};
   budget.node(0);
   preflight_selector(p.message.installation(), budget, 1);
   budget.scope(expected, 0);
   preflight_parameters(budget, {"message_id"});
-  installation(expected, codec);
+  installation(expected);
   if (p.message.installation() != expected)
     malformed();
   auto result = Json::object();
@@ -510,8 +480,7 @@ auto encode_get_msg(const GetMessageParameters &p,
 }
 auto encode_get_forward_msg(const GetForwardMessageParameters &p,
                             const bot_model::BotInstallationRef &expected,
-                            const Codec &codec, const ValueLimits &limits)
-    -> Json {
+                            const ValueLimits &limits) -> Json {
   QueryBudget budget{limits};
   const auto &resource = QuerySelectorAccess::resource(p.forward);
   budget.node(0);
@@ -519,7 +488,7 @@ auto encode_get_forward_msg(const GetForwardMessageParameters &p,
   budget.scope(expected, 0);
   preflight_parameters(budget, {"id"});
   budget.text(resource); // Actual generated JSON string, before its only copy.
-  installation(expected, codec);
+  installation(expected);
   if (p.forward.installation() != expected)
     malformed();
   auto result = Json::object();
@@ -527,68 +496,64 @@ auto encode_get_forward_msg(const GetForwardMessageParameters &p,
   return result;
 }
 auto encode_get_stranger_info(const GetStrangerInfoParameters &p,
-                              const Codec &codec, const ValueLimits &limits)
-    -> Json {
+                              const ValueLimits &limits) -> Json {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   preflight_parameters(budget, {"user_id", "no_cache"});
-  const auto id = native_id(p.user, codec, "user");
+  const auto id = native_id(p.user);
   auto result = Json::object();
   result.emplace("user_id", id);
   result.emplace("no_cache", p.no_cache);
   return result;
 }
 auto encode_get_friend_list(const GetFriendListParameters &p,
-                            const Codec &codec, const ValueLimits &limits)
-    -> Json {
+                            const ValueLimits &limits) -> Json {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   preflight_parameters(budget, {});
-  installation(p.installation, codec);
+  installation(p.installation);
   return Json::object();
 }
-auto encode_get_group_info(const GetGroupInfoParameters &p, const Codec &codec,
+auto encode_get_group_info(const GetGroupInfoParameters &p,
                            const ValueLimits &limits) -> Json {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   preflight_parameters(budget, {"group_id", "no_cache"});
-  const auto id = native_id(p.group, codec, "group");
+  const auto id = native_id(p.group);
   auto result = Json::object();
   result.emplace("group_id", id);
   result.emplace("no_cache", p.no_cache);
   return result;
 }
 auto encode_get_group_honor_info(const GetGroupHonorInfoParameters &p,
-                                 const Codec &codec, const ValueLimits &limits)
-    -> Json {
+                                 const ValueLimits &limits) -> Json {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   const auto type = honor_kind(p.type);
   preflight_parameters(budget, {"group_id", "type"});
   budget.text(type);
-  const auto id = native_id(p.group, codec, "group");
+  const auto id = native_id(p.group);
   auto result = Json::object();
   result.emplace("group_id", id);
   result.emplace("type", type);
   return result;
 }
-auto encode_get_group_list(const GetGroupListParameters &p, const Codec &codec,
+auto encode_get_group_list(const GetGroupListParameters &p,
                            const ValueLimits &limits) -> Json {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   preflight_parameters(budget, {});
-  installation(p.installation, codec);
+  installation(p.installation);
   return Json::object();
 }
 auto encode_get_group_member_info(const GetGroupMemberInfoParameters &p,
-                                  const Codec &codec, const ValueLimits &limits)
-    -> Json {
+                                  const ValueLimits &limits) -> Json {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   preflight_parameters(budget, {"group_id", "user_id", "no_cache"});
   member_scope(p.group, p.user);
-  const auto group_id = native_id(p.group, codec, "group");
-  const auto user_id = native_id(p.user, codec, "user");
+  const auto group_id = native_id(p.group);
+  const auto user_id = native_id(p.user);
   auto result = Json::object();
   result.emplace("group_id", group_id);
   result.emplace("user_id", user_id);
@@ -596,12 +561,11 @@ auto encode_get_group_member_info(const GetGroupMemberInfoParameters &p,
   return result;
 }
 auto encode_get_group_member_list(const GetGroupMemberListParameters &p,
-                                  const Codec &codec, const ValueLimits &limits)
-    -> Json {
+                                  const ValueLimits &limits) -> Json {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   preflight_parameters(budget, {"group_id"});
-  const auto id = native_id(p.group, codec, "group");
+  const auto id = native_id(p.group);
   auto result = Json::object();
   result.emplace("group_id", id);
   return result;
@@ -609,12 +573,11 @@ auto encode_get_group_member_list(const GetGroupMemberListParameters &p,
 
 auto decode_get_stranger_info(const Json &data,
                               const GetStrangerInfoParameters &p,
-                              const Codec &codec, const ValueLimits &limits)
-    -> StrangerInfo {
+                              const ValueLimits &limits) -> StrangerInfo {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   budget.inspect(data);
-  const auto expected = native_id(p.user, codec, "user");
+  const auto expected = native_id(p.user);
   if (integer(data, "user_id") != expected)
     malformed();
   budget.node(0);
@@ -624,16 +587,15 @@ auto decode_get_stranger_info(const Json &data,
   budget.node(1);
   (void)int32(data, "age");
   budget.node(1);
-  return {user(data, p.user.installation, codec), text(data, "nickname"),
+  return {user(data, p.user.installation), text(data, "nickname"),
           sex(data, "sex"), int32(data, "age")};
 }
 auto decode_get_friend_list(const Json &data, const GetFriendListParameters &p,
-                            const Codec &codec, const ValueLimits &limits)
-    -> FriendList {
+                            const ValueLimits &limits) -> FriendList {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   budget.inspect(data);
-  installation(p.installation, codec);
+  installation(p.installation);
   array(data);
   budget.node(0);
   budget.scope(p.installation, 1);
@@ -647,31 +609,29 @@ auto decode_get_friend_list(const Json &data, const GetFriendListParameters &p,
   FriendList result{p.installation, {}};
   result.entries.reserve(data.size());
   for (const auto &entry : data)
-    result.entries.push_back({user(entry, p.installation, codec),
+    result.entries.push_back({user(entry, p.installation),
                               text(entry, "nickname"), text(entry, "remark")});
   return result;
 }
 auto decode_get_group_info(const Json &data, const GetGroupInfoParameters &p,
-                           const Codec &codec, const ValueLimits &limits)
-    -> GroupInfo {
+                           const ValueLimits &limits) -> GroupInfo {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   budget.inspect(data);
-  const auto expected = native_id(p.group, codec, "group");
+  const auto expected = native_id(p.group);
   if (integer(data, "group_id") != expected)
     malformed();
   project_group_info(data, p.group.installation, budget, 0);
-  return group_info(data, p.group.installation, codec);
+  return group_info(data, p.group.installation);
 }
 auto decode_get_group_honor_info(const Json &data,
                                  const GetGroupHonorInfoParameters &p,
-                                 const Codec &codec, const ValueLimits &limits)
-    -> GroupHonorInfo {
+                                 const ValueLimits &limits) -> GroupHonorInfo {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   budget.inspect(data);
   (void)honor_kind(p.type);
-  const auto expected = native_id(p.group, codec, "group");
+  const auto expected = native_id(p.group);
   if (integer(data, "group_id") != expected)
     malformed();
   budget.node(0);
@@ -692,7 +652,7 @@ auto decode_get_group_honor_info(const Json &data,
   }
   // All categories, refs and restricted copies are reserved before
   // construction.
-  GroupHonorInfo result{group(data, p.group.installation, codec),
+  GroupHonorInfo result{group(data, p.group.installation),
                         p.type,
                         std::nullopt,
                         std::nullopt,
@@ -703,29 +663,26 @@ auto decode_get_group_honor_info(const Json &data,
   if (data.contains("current_talkative")) {
     const auto &value = field(data, "current_talkative");
     result.current_talkative.emplace(CurrentTalkative{
-        user(value, p.group.installation, codec), text(value, "nickname"),
+        user(value, p.group.installation), text(value, "nickname"),
         SensitiveValueFactory::text(text(value, "avatar")),
         int32(value, "day_count")});
   }
   result.talkative_list =
-      honor_list(data, "talkative_list", p.group.installation, codec);
+      honor_list(data, "talkative_list", p.group.installation);
   result.performer_list =
-      honor_list(data, "performer_list", p.group.installation, codec);
-  result.legend_list =
-      honor_list(data, "legend_list", p.group.installation, codec);
+      honor_list(data, "performer_list", p.group.installation);
+  result.legend_list = honor_list(data, "legend_list", p.group.installation);
   result.strong_newbie_list =
-      honor_list(data, "strong_newbie_list", p.group.installation, codec);
-  result.emotion_list =
-      honor_list(data, "emotion_list", p.group.installation, codec);
+      honor_list(data, "strong_newbie_list", p.group.installation);
+  result.emotion_list = honor_list(data, "emotion_list", p.group.installation);
   return result;
 }
 auto decode_get_group_list(const Json &data, const GetGroupListParameters &p,
-                           const Codec &codec, const ValueLimits &limits)
-    -> GroupList {
+                           const ValueLimits &limits) -> GroupList {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   budget.inspect(data);
-  installation(p.installation, codec);
+  installation(p.installation);
   array(data);
   budget.node(0);
   budget.scope(p.installation, 1);
@@ -735,19 +692,19 @@ auto decode_get_group_list(const Json &data, const GetGroupListParameters &p,
   GroupList result{p.installation, {}};
   result.entries.reserve(data.size());
   for (const auto &entry : data)
-    result.entries.push_back(group_info(entry, p.installation, codec));
+    result.entries.push_back(group_info(entry, p.installation));
   return result;
 }
 auto decode_get_group_member_info(const Json &data,
                                   const GetGroupMemberInfoParameters &p,
-                                  const Codec &codec, const ValueLimits &limits)
+                                  const ValueLimits &limits)
     -> GroupMemberInfo {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   budget.inspect(data);
   member_scope(p.group, p.user);
-  const auto expected_group = native_id(p.group, codec, "group");
-  const auto expected_user = native_id(p.user, codec, "user");
+  const auto expected_group = native_id(p.group);
+  const auto expected_user = native_id(p.user);
   if (integer(data, "group_id") != expected_group ||
       integer(data, "user_id") != expected_user)
     malformed();
@@ -755,17 +712,17 @@ auto decode_get_group_member_info(const Json &data,
   project_group(data, p.group.installation, budget, 1);
   project_user(data, p.group.installation, budget, 1);
   project_member_fields(data, budget, 1, false);
-  return {group(data, p.group.installation, codec),
-          user(data, p.group.installation, codec), member_fields(data)};
+  return {group(data, p.group.installation), user(data, p.group.installation),
+          member_fields(data)};
 }
 auto decode_get_group_member_list(const Json &data,
                                   const GetGroupMemberListParameters &p,
-                                  const Codec &codec, const ValueLimits &limits)
+                                  const ValueLimits &limits)
     -> GroupMemberList {
   QueryBudget budget{limits};
   preflight_request(p, budget);
   budget.inspect(data);
-  const auto expected = native_id(p.group, codec, "group");
+  const auto expected = native_id(p.group);
   array(data);
   budget.node(0);
   budget.reference(p.group, 1);
@@ -781,8 +738,8 @@ auto decode_get_group_member_list(const Json &data,
   GroupMemberList result{p.group, {}};
   result.entries.reserve(data.size());
   for (const auto &entry : data)
-    result.entries.push_back({group(entry, p.group.installation, codec),
-                              user(entry, p.group.installation, codec),
+    result.entries.push_back({group(entry, p.group.installation),
+                              user(entry, p.group.installation),
                               listed_member_fields(entry)});
   return result;
 }

@@ -1,7 +1,6 @@
 #pragma once
 #include "core/bot/bot_events.hpp"
 #include "onebot11/bot/actions.hpp"
-#include <charconv>
 
 namespace obcx::onebot11::bot {
 using obcx::bot::BotInstallationRef;
@@ -36,16 +35,8 @@ inline void preflight_array(const Json &document, std::string_view key,
 inline void require_onebot(const BotInstallationRef &installation,
                            std::string_view) {
   installation.validate();
-  if (installation.surface != surface)
+  if (installation.platform != obcx::bot::Platform::OneBot11)
     throw std::invalid_argument("expected onebot11.qq installation");
-}
-inline void validate_user_id(std::string_view text) {
-  std::int64_t n{};
-  auto [end, error] =
-      std::from_chars(text.data(), text.data() + text.size(), n);
-  if (error != std::errc{} || end != text.data() + text.size() || n <= 0 ||
-      std::to_string(n) != text)
-    throw std::invalid_argument("invalid QQ user identity");
 }
 inline void user_scope(const ConversationRef &target, const UserRef &user) {
   target.validate();

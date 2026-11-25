@@ -87,9 +87,11 @@ auto message_envelope_from_event(const BotEventContext &context,
                                  BotOperationDispatcher &dispatcher)
     -> MessageEnvelope {
   static std::atomic_uint64_t sequence{0};
-  const bot::BotInstallationRef installation{context.installation_id,
-                                             context.surface};
-  binding.codec().validate(installation);
+  const bot::BotInstallationRef installation{
+      bot::platform_from_surface(context.surface), context.installation_id};
+  installation.validate();
+  if (installation.platform != binding.platform())
+    throw std::invalid_argument("event platform mismatch");
   if (!context.message_admission)
     throw std::invalid_argument("message has no pre-queue evidence admission");
   const auto received_at = context.message_admission->received_at;
@@ -98,7 +100,7 @@ auto message_envelope_from_event(const BotEventContext &context,
       std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
   auto message = dispatcher.normalize_live_message(
       installation, event, received_at, observation, context.source_origin);
-  bot::binding::validate_native_event(binding.codec(), message);
+  message.validate();
   if (message.message.conversation.installation != installation ||
       message.received_at.unix_milliseconds != received_at.unix_milliseconds ||
       (message.reply && message.reply->reference() &&
@@ -170,9 +172,11 @@ auto notice_envelope_from_event(const BotEventContext &context,
                                 const common::NoticeEvent &event,
                                 const PlatformAdapter &binding)
     -> MessageEnvelope {
-  const bot::BotInstallationRef installation{context.installation_id,
-                                             context.surface};
-  binding.codec().validate(installation);
+  const bot::BotInstallationRef installation{
+      bot::platform_from_surface(context.surface), context.installation_id};
+  installation.validate();
+  if (installation.platform != binding.platform())
+    throw std::invalid_argument("event platform mismatch");
   if (!context.notice_received_at)
     throw std::invalid_argument("notice has no pre-queue observation time");
   bot::detail::validate_bot_wire(event.data);
@@ -180,7 +184,6 @@ auto notice_envelope_from_event(const BotEventContext &context,
                                                   *context.notice_received_at);
   if (deleted) {
     deleted->validate();
-    binding.codec().validate(deleted->message);
     if (deleted->message.conversation.installation != installation ||
         deleted->received_at != *context.notice_received_at)
       throw std::invalid_argument("deleted notice scope or time mismatch");
@@ -259,9 +262,8 @@ auto bot_send_confirmed_envelope(const std::string &source_platform,
   confirmation.validate();
   MessageEnvelope envelope;
   const auto &message = confirmation.output.message;
-  envelope.id = "confirmed:" + confirmation.attempt_id + ":" +
-                message.conversation.id.serialized() + ":" +
-                message.id.serialized();
+  envelope.id = "confirmed:" +
+                bot::Json::array({confirmation.attempt_id, message}).dump();
   envelope.type = canonical_message_type_name<events::BotSendConfirmedEvent>();
   envelope.source_platform = source_platform;
   envelope.source_bot = message.conversation.installation.installation_id;

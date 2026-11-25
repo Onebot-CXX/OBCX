@@ -1,5 +1,5 @@
 #include "onebot11/bot/standard_event_runtime.hpp"
-#include "onebot11/bot/platform_adapter.hpp"
+#include "native_refs.hpp"
 #include "standard_event_codec.hpp"
 #include "standard_event_context.hpp"
 #include <algorithm>
@@ -306,7 +306,7 @@ auto StandardEventAccess::create(boost::asio::any_io_executor e,
                                  obcx::bot::BotInstallationRef i)
     -> std::shared_ptr<StandardEventCapabilityV1> {
   i.validate();
-  if (i.surface != obcx::bot::SurfaceId{"onebot11.qq"})
+  if (i.platform != obcx::bot::Platform::OneBot11)
     throw std::invalid_argument("invalid standard event installation");
   return std::shared_ptr<StandardEventCapabilityV1>(
       new StandardEventCapabilityV1{
@@ -338,13 +338,11 @@ void StandardEventAccess::validate(const EventActionHandle &h) {
   const auto &c = context(h);
   if (!c.active->load())
     throw std::invalid_argument("retired event action handle");
-  QqPlatformAdapter binding;
-  binding.codec().validate(c.installation);
+  obcx::onebot11::bot::detail::validate_onebot(c.installation);
   const obcx::bot::UserRef self{
       c.installation,
-      binding.codec().make<obcx::bot::UserId>(
-          "user",
-          {std::to_string(c.native.at("self_id").get<std::int64_t>())})};
+      obcx::bot::OneBotUserId{c.native.at("self_id").get<std::int64_t>()}};
+  self.validate();
   if (!c.identity->matches_observed_user(c.origin, self))
     throw std::invalid_argument("event action origin is unavailable");
 }

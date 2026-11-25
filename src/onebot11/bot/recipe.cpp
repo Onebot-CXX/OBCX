@@ -64,7 +64,7 @@ auto make_plan(const core::BotInstallationInput &input, Connection connection,
                std::shared_ptr<const core::PlatformAdapter> binding)
     -> std::shared_ptr<const core::BotInstallationPlan> {
   const obcx::bot::BotInstallationRef actor_event_installation{
-      input.installation_id, input.surface};
+      obcx::bot::platform_from_surface(input.surface), input.installation_id};
   actor_event_installation.validate();
   return std::make_shared<core::BotInstallationPlan>(
       [connection = std::move(connection), id = input.installation_id,

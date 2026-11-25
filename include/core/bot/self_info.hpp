@@ -17,7 +17,8 @@ struct SelfInfo {
     if (display_name)
       detail::validate_identifier(*display_name, "self display_name", 2048);
     if (username)
-      detail::validate_identifier(*username, "self username", 1024);
+      detail::validate_canonical_username(user.installation.platform,
+                                          *username);
   }
   static auto from_json(const Json &document) -> SelfInfo {
     detail::validate_bot_wire(document);

@@ -22,8 +22,8 @@ void BotInstallationDirectory::register_installation(
         installation.capability<ActorServiceContributor>(contributor_id);
   }
   register_capabilities(
-      {.installation_id = installation.installation_id(),
-       .surface = installation.surface()},
+      {bot::platform_from_surface(installation.surface()),
+       installation.installation_id()},
       installation.capability<BotOperationEndpoint>(
           CapabilityId{std::string{bot_capability_ids::operations}}),
       std::move(command_catalog), std::move(actor_services));

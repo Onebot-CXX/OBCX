@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/bot/native_reference_codec.hpp"
+#include "core/bot/references.hpp"
 #include "onebot11/bot/standard_common.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -61,7 +61,7 @@ inline void inspect_installation(
     std::size_t depth) {
   budget.node(depth);
   budget.string_value(installation.installation_id, depth + 1);
-  budget.string_value(installation.surface.value(), depth + 1);
+  budget.node(depth + 1);
 }
 
 template <class Ref>
@@ -69,8 +69,7 @@ void inspect_reference(ContentBudget &budget, const Ref &ref,
                        std::size_t depth) {
   budget.node(depth);
   inspect_installation(budget, ref.installation, depth + 1);
-  // Inspect the original opaque spelling before codec validation unpacks it.
-  budget.string_value(ref.id.serialized(), depth + 1);
+  budget.node(depth + 1);
 }
 
 } // namespace obcx::onebot11::bot::standard::detail

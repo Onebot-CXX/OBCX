@@ -17,7 +17,12 @@ struct MediaRef {
   MediaId id;
   void validate() const {
     installation.validate();
-    id.validate_surface(installation.surface);
+    detail::validate_scoped_id(installation.platform, id);
+    if (const auto *onebot = std::get_if<OneBotMediaId>(&id)) {
+      if (const auto *face = std::get_if<OneBotCatalogFaceMediaId>(onebot);
+          face && face->installation_id != installation.installation_id)
+        throw std::invalid_argument("catalog face installation mismatch");
+    }
   }
   auto operator==(const MediaRef &) const -> bool = default;
 };
@@ -26,7 +31,7 @@ struct MediaIdentity {
   MediaIdentityId id;
   void validate() const {
     installation.validate();
-    id.validate_surface(installation.surface);
+    detail::validate_scoped_id(installation.platform, id);
   }
   auto operator==(const MediaIdentity &) const -> bool = default;
 };

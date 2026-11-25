@@ -1,4 +1,5 @@
 #include "standard_login_coordinator.hpp"
+#include "native_refs.hpp"
 
 #include "core/bot/operation_response_helpers.hpp"
 #include "onebot11/adapter/native_fields.hpp"
@@ -9,13 +10,11 @@ namespace bot_model = obcx::bot;
 
 LoginCoordinator::LoginCoordinator(
     std::shared_ptr<core::SelfIdentityCache> identity,
-    std::shared_ptr<const core::PlatformAdapter> binding,
     bot_model::BotInstallationRef installation)
-    : identity_(std::move(identity)), binding_(std::move(binding)),
-      installation_(std::move(installation)) {
-  if (!identity_ || !binding_)
-    throw std::invalid_argument("login coordinator requires identity owners");
-  binding_->codec().validate(installation_);
+    : identity_(std::move(identity)), installation_(std::move(installation)) {
+  if (!identity_)
+    throw std::invalid_argument("login coordinator requires an identity cache");
+  obcx::onebot11::bot::detail::validate_onebot(installation_);
 }
 auto LoginCoordinator::capture_origin() const
     -> std::optional<core::SelfIdentityOrigin> {
@@ -37,7 +36,7 @@ auto LoginCoordinator::publish(const core::SelfIdentityOrigin &origin,
                                const bot_model::SelfInfo &info)
     -> core::SelfObservationResult {
   try {
-    bot_model::binding::validate_native_self(binding_->codec(), info);
+    info.validate();
     if (info.user.installation != installation_)
       return {core::SelfObservationStatus::InvalidIdentity, std::nullopt};
   } catch (...) {
@@ -51,9 +50,8 @@ auto LoginCoordinator::publish_completed(const core::SelfIdentityOrigin &origin,
   if (value.installation != installation_ || value.user_id <= 0)
     return {core::SelfObservationStatus::InvalidIdentity, std::nullopt};
   bot_model::UserRef user{value.installation,
-                          binding_->codec().make<bot_model::UserId>(
-                              "user", {std::to_string(value.user_id)})};
-  binding_->codec().validate(user);
+                          bot_model::OneBotUserId{value.user_id}};
+  user.validate();
   // Standard nickname text is not restricted to SelfInfo's identifier shape.
   // Check only that optional projection before copying it. A valid native
   // account change must still invalidate the old snapshot/evidence even if
@@ -107,8 +105,7 @@ auto LoginCoordinator::run_refresh(
           auto name = core::operation_detail::optional_string(data, "nickname");
           bot_model::SelfInfo info{
               .user = {self->installation_,
-                       self->binding_->codec().make<bot_model::UserId>("user",
-                                                                       {*id})},
+                       obcx::onebot11::bot::detail::parse_user_id(*id)},
               .display_name = name.empty() ? std::nullopt : std::optional{name},
               .username = std::nullopt};
           const auto publication = self->publish(source, info);

@@ -34,17 +34,15 @@ QQ/TG display views SHALL consume current scoped UserRefs only.
 - **THEN** invalid/cross-installation input is rejected and only a matching validated provider response supplies the typed result
 
 ### Requirement: Store persists only current typed messages
-Store schema 5 SHALL persist unified typed MessageReceived and lookup columns,
-not another raw/native event archive or user-event snapshot. MessageStored wire
-schema 2 SHALL carry source identity and typed message. Readers SHALL reject
+Store schema 6 SHALL persist unified typed `MessageReceived` snapshots in the single `message_store_messages` table using integer platform/chat/message/sender lookup columns and compact binary `payload` BLOBs, not per-platform JSON tables, hex `obcx1:` strings, raw/native event archives, or user-event snapshots. `MessageStored` wire schema 3 SHALL carry source identity and typed message. Readers SHALL reject
 old/partial schemas without online import, table alteration or deletion. Named
 specialized observations MUST NOT hide a whole event. Structural persistence
 SHALL NOT renew live media/read/reply authority.
 
 #### Scenario: A current message is stored
 - **WHEN** a normalized message is admitted to Store
-- **THEN** its typed body/reference/context is stored without payload/raw event columns
-- **AND** Bridge and Chat consume that same snapshot
+- **THEN** its indexed integer columns and compact binary `payload` BLOB are stored in `message_store_messages` without hex `obcx1:` ID strings
+- **AND** Bridge, Persona, and Chat consume that same unified schema
 
 ### Requirement: Historical owner support is retired
 Bridge SHALL expose no old single-output mapping, historical retry/migration or
@@ -58,32 +56,30 @@ unsupported persisted data.
 - **THEN** it is rejected without silent import, deletion, migration or replay
 
 ### Requirement: Bridge current ledger keeps typed evidence and actual topic facts
-Bridge schema 5 SHALL retain scoped members, outputs, receipts, attempt/retry
-and command fences without legacy scalar source keys, old address records or
-native message-ID export. Policy/EditIntent codecs SHALL require generation 2.
+Bridge schema 6 SHALL retain scoped members, outputs, receipts, attempt/retry and command fences using native SQLite `BLOB` columns for versioned binary codecs instead of `bytes_hex` hexadecimal-in-JSON text wrappers, without legacy scalar source keys, old address records or native message-ID export. Policy/EditIntent codecs SHALL require generation 3 encoding typed `OneBot*`/`Telegram*` IDs.
 Actual group/topic facts SHALL preserve topic 1 versus absent topic even when
-canonical scope is equal. Publication schema 2 SHALL retain typed source/target/
+canonical scope is equal. Publication schema 3 SHALL retain typed source/target/
 outputs and optional quote anchors; unknown effects SHALL remain unknown.
 
 #### Scenario: Retry route is selected
 - **WHEN** a persisted zero-effect eligible attempt is considered under current configuration
-- **THEN** exact source/target/pair and actual topic facts are checked without old-key decoding or remapping the target
+- **THEN** exact source/target/pair and actual topic facts are checked from native binary `BLOB` records without hex decoding, old-key decoding, or target remapping
 
 #### Scenario: Old ledger is presented
-- **WHEN** a schema-4 ledger reaches schema-5 runtime startup
-- **THEN** startup rejects it rather than converting it
+- **WHEN** a schema-5 `bytes_hex` ledger reaches schema-6 runtime startup
+- **THEN** startup rejects it rather than converting it online
 
 ### Requirement: Offline conversion stays outside runtime authority
 The standalone operator utility SHALL back up and convert copies before any
 replacement, accept already-current namespaces without reconversion, and retain
-row counts, receipts, retry payloads and command fences. Unsupported historical
+row counts, receipts, retry payloads and command fences. It SHALL convert schema-5 per-platform `message_store_*` tables, schema-5 `bytes_hex` bridge ledgers, Persona durable `brain.sqlite` `obcx1:` references, and `brain.toml` `excluded_user_ids` to the new typed binary and short-text formats. Unsupported historical
 rows MUST NOT become new admissions. It SHALL perform no provider operations,
 media fetch, process start or restart. Writing/building the utility SHALL NOT be
 reported as successful data migration or runtime acceptance.
 
 #### Scenario: Explicit offline conversion is prepared
-- **WHEN** the operator reviews a stopped-writer conversion plan
-- **THEN** all paths/namespaces are explicit and original files remain unchanged until every candidate conversion and integrity/count/binding check succeeds
+- **WHEN** the operator runs the stopped-writer conversion utility against schema-5 databases and Persona files
+- **THEN** all paths/namespaces are explicit and original files remain unchanged until every candidate conversion, row-count check, integrity check, binding check, and `VACUUM` completes successfully
 
 ### Requirement: Isolated matching products
 Core SHALL be built separately from the running process. Actor builds SHALL

@@ -2,16 +2,15 @@
 
 // Process/platform boundary; not an ordinary actor SDK service.
 #include "common/message_type.hpp"
+#include "core/bot/bot_events.hpp"
 #include "core/bot/conversation_resolver.hpp"
-#include "core/bot/native_reference_codec.hpp"
 #include <optional>
 
 namespace obcx::core {
 class PlatformAdapter {
 public:
   virtual ~PlatformAdapter() = default;
-  [[nodiscard]] virtual auto codec() const
-      -> const bot::binding::NativeReferenceCodec & = 0;
+  [[nodiscard]] virtual auto platform() const -> bot::Platform = 0;
   [[nodiscard]] virtual auto normalize_message(const bot::BotInstallationRef &,
                                                const common::MessageEvent &,
                                                bot::TimePoint,

@@ -11,6 +11,16 @@ provider, complete ABI or recovery acceptance. Historical candidate sections bel
 retain their implementation lineage; their old unbuilt status is superseded only
 by this matching build evidence. No real QQ probe or management API was executed.
 
+## Current reference representation (actor ABI 3)
+
+Scoped QQ references carry `Platform::OneBot11` and typed `OneBot*` IDs.
+Group and private conversations with the same numeric ID are distinct. The
+adapter formats numeric IDs only at provider text boundaries. Received media
+receipts carry a kind, two binary UUIDs and a sequence; a restored receipt ID
+only resolves if the matching live store entry and origin still exist.
+`OneBotForwardRef` (`QqForwardRef` is an alias) pairs a typed source `MessageRef`
+with the provider token verbatim. The provider wire format is unchanged.
+
 ## Scoped forward query media (SDK2.5.18; runtime acceptance pending)
 
 Scoped Get/Observe forward queries own their request and dependencies before

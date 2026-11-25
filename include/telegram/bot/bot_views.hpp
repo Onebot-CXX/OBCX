@@ -2,13 +2,6 @@
 #include "core/bot/bot_events.hpp"
 
 namespace obcx::telegram::bot {
-// Current scoped display observation; never a native-ID import or lookup grant.
-struct UserIdentityView {
-  obcx::bot::UserRef subject;
-  std::int64_t user_id;
-};
-UserIdentityView user_identity_view(const obcx::bot::UserRef &);
-
 enum class StickerFormat : std::uint8_t { StaticWebp, VideoWebm, AnimatedTgs };
 struct StickerView {
   obcx::bot::ReceivedMedia media;

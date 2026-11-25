@@ -113,7 +113,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "abi": {
-                        "const": 2,
+                        "const": 3,
                         "type": "integer"
                       },
                       "entrypoint": {
@@ -191,11 +191,11 @@
                     "additionalProperties": false,
                     "properties": {
                       "actor_abi_max": {
-                        "const": 2,
+                        "const": 3,
                         "type": "integer"
                       },
                       "actor_abi_min": {
-                        "const": 2,
+                        "const": 3,
                         "type": "integer"
                       },
                       "compiler": {

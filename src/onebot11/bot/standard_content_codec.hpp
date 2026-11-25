@@ -23,14 +23,11 @@ void inspect_leaf(ContentBudget &, const SendLeaf &, std::size_t depth);
 // Requires complete enclosing borrowed preflight. Native decoding scratch is
 // separate from payload accounting. Does not charge or retain field views.
 void visit_leaf_fields(const SendLeaf &, const obcx::bot::BotInstallationRef &,
-                       const obcx::bot::binding::NativeReferenceCodec &,
                        ContentLeafVisitor);
 template <class Visit>
 void visit_leaf(const SendLeaf &leaf,
-                const obcx::bot::BotInstallationRef &scope,
-                const obcx::bot::binding::NativeReferenceCodec &codec,
-                Visit &&visit) {
-  visit_leaf_fields(leaf, scope, codec,
+                const obcx::bot::BotInstallationRef &scope, Visit &&visit) {
+  visit_leaf_fields(leaf, scope,
                     {&visit, [](void *context, std::string_view type,
                                 std::span<const ContentField> fields) {
                        (*static_cast<std::remove_reference_t<Visit> *>(
@@ -92,7 +89,7 @@ struct EncodedContent {
 };
 
 // Pure content encoding, not a native action or send envelope. One ValueLimits
-// work budget covers borrowed installation/content (including opaque refs) and
+// work budget covers borrowed installation/content (including scoped refs) and
 // retained EncodedContent, counting logical containers/values and raw strings
 // and generated JSON keys. The text cap applies to each whole string, including
 // the entire generated CQ message. No hypothetical JSON framing is charged.
@@ -101,7 +98,6 @@ struct EncodedContent {
 // scratch and preparation buffers. No I/O or provider-work guarantee.
 auto encode_content(const SendContent &content,
                     const obcx::bot::BotInstallationRef &installation,
-                    const obcx::bot::binding::NativeReferenceCodec &codec,
                     const ValueLimits &limits) -> EncodedContent;
 
 } // namespace obcx::onebot11::bot::standard::detail

@@ -53,7 +53,8 @@ private:
         correlation->validate();
       request.validate();
       if (!d::OperationTraits<SendOneBotGroupForwardMessageRequest>::
-              supports_surface(request.target.installation.surface))
+              supports_surface(
+                  surface_for_platform(request.target.installation.platform)))
         throw std::invalid_argument("unsupported forward surface");
       invocation.emplace(d::OperationEnvelope{
           request.target.installation, request.action,

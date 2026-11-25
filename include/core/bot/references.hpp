@@ -10,38 +10,36 @@
 namespace obcx::bot {
 
 struct BotInstallationRef {
+  Platform platform;
   std::string installation_id;
-  SurfaceId surface;
 
   void validate() const {
     detail::validate_identifier(installation_id, "installation_id", 256);
     detail::validate_utf8(installation_id);
-    surface.validate();
+    if (platform != Platform::OneBot11 && platform != Platform::Telegram)
+      throw std::invalid_argument("unsupported bot platform");
   }
 
   using obcx_bot_json_factory = void;
   static auto from_json(const Json &document) -> BotInstallationRef {
     detail::validate_bot_wire(document);
     detail::require_only_keys(document, "BotInstallationRef",
-                              {"installation_id", "surface"});
-    if (!document.contains("surface")) {
-      throw std::invalid_argument("BotInstallationRef requires surface");
-    }
+                              {"installation_id", "platform"});
     BotInstallationRef result{
+        .platform = detail::bot_decode<Platform>(document.at("platform")),
         .installation_id = detail::require_identifier(
-            document, "installation_id", "BotInstallationRef", 256),
-        .surface = document.at("surface").get<SurfaceId>()};
+            document, "installation_id", "BotInstallationRef", 256)};
     result.validate();
     return result;
   }
 
-  auto operator==(const BotInstallationRef &) const -> bool = default;
+  auto operator<=>(const BotInstallationRef &) const = default;
 };
 
 inline void to_json(Json &document, const BotInstallationRef &installation) {
   installation.validate();
   document = {{"installation_id", installation.installation_id},
-              {"surface", installation.surface}};
+              {"platform", detail::bot_encode(installation.platform)}};
 }
 
 struct ConversationRef {
@@ -50,7 +48,7 @@ struct ConversationRef {
   ConversationId id;
   void validate() const {
     installation.validate();
-    id.validate_surface(installation.surface);
+    detail::validate_scoped_id(installation.platform, id);
   }
   static auto from_json(const Json &d) -> ConversationRef {
     detail::validate_bot_wire(d);
@@ -68,7 +66,7 @@ struct UserRef {
   UserId id;
   void validate() const {
     installation.validate();
-    id.validate_surface(installation.surface);
+    detail::validate_scoped_id(installation.platform, id);
   }
   static auto from_json(const Json &d) -> UserRef {
     detail::validate_bot_wire(d);
@@ -86,7 +84,7 @@ struct MessageRef {
   MessageId id;
   void validate() const {
     conversation.validate();
-    id.validate_surface(conversation.installation.surface);
+    detail::validate_scoped_id(conversation.installation.platform, id);
   }
   static auto from_json(const Json &d) -> MessageRef {
     detail::validate_bot_wire(d);

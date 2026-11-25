@@ -1,3 +1,4 @@
+#include "native_refs.hpp"
 #include "standard_content_codec.hpp"
 
 #include <algorithm>
@@ -183,27 +184,30 @@ static auto provider_name(MusicProvider provider) -> std::string_view {
 
 template <class Ref>
 auto native_id(const Ref &ref,
-               const obcx::bot::BotInstallationRef &installation,
-               const obcx::bot::binding::NativeReferenceCodec &codec,
-               std::string_view kind) -> std::string {
+               const obcx::bot::BotInstallationRef &installation)
+    -> std::string {
   try {
-    codec.validate(ref);
+    obcx::onebot11::bot::detail::validate_onebot(ref);
     if (ref.installation != installation)
       invalid_content();
-    auto parts = codec.unpack(ref.id);
-    if (parts.kind != kind || parts.components.size() != 1)
-      invalid_content();
-    return std::move(parts.components[0]);
+    if constexpr (std::same_as<Ref, obcx::bot::UserRef>) {
+      return std::to_string(std::get<obcx::bot::OneBotUserId>(ref.id).id);
+    } else {
+      const auto &id = std::get<obcx::bot::OneBotConversationId>(ref.id);
+      if (id.kind != obcx::bot::OneBotConversationId::Kind::Group)
+        invalid_content();
+      return std::to_string(id.id);
+    }
   } catch (const std::exception &) {
-    // Codec diagnostics must not turn caller content into log material.
+    // Validation diagnostics must not turn caller content into log material.
     invalid_content();
   }
 }
 
-// Views borrow caller strings; only bounded native ID decoding owns storage.
+// Views borrow caller strings; only bounded native decimal formatting owns
+// storage.
 void visit_leaf_fields(const SendLeaf &leaf,
                        const obcx::bot::BotInstallationRef &installation,
-                       const obcx::bot::binding::NativeReferenceCodec &codec,
                        ContentLeafVisitor visit) {
   std::visit(
       [&](const auto &v) {
@@ -282,7 +286,7 @@ void visit_leaf_fields(const SendLeaf &leaf,
           field("id", v.id);
         } else if constexpr (std::is_same_v<T, AtUser>) {
           type = "at";
-          id = native_id(v.user, installation, codec, "user");
+          id = native_id(v.user, installation);
           field("qq", id);
         } else if constexpr (std::is_same_v<T, AtAll>) {
           type = "at";
@@ -309,12 +313,12 @@ void visit_leaf_fields(const SendLeaf &leaf,
           optional("image", v.image_url);
         } else if constexpr (std::is_same_v<T, UserContact>) {
           type = "contact";
-          id = native_id(v.user, installation, codec, "user");
+          id = native_id(v.user, installation);
           field("type", "qq");
           field("id", id);
         } else if constexpr (std::is_same_v<T, GroupContact>) {
           type = "contact";
-          id = native_id(v.group, installation, codec, "group");
+          id = native_id(v.group, installation);
           field("type", "group");
           field("id", id);
         } else if constexpr (std::is_same_v<T, Location>) {
@@ -367,18 +371,14 @@ void inspect_segment(ContentBudget &budget, std::string_view type,
 
 auto encode_content(const SendContent &content,
                     const obcx::bot::BotInstallationRef &installation,
-                    const obcx::bot::binding::NativeReferenceCodec &codec,
                     const ValueLimits &limits) -> EncodedContent {
   limits.validate();
   ContentBudget budget(limits);
   inspect_installation(budget, installation, 0);
   inspect_input(budget, content);
-  // All actual borrowed strings/refs have been charged before native decoding
-  // or retained output copies. Codec scratch residency is an integration gate.
+  // Charge borrowed values before formatting native IDs or copying output.
   try {
-    codec.validate(installation);
-    if (installation.surface != obcx::bot::SurfaceId{"onebot11.qq"})
-      invalid_content();
+    obcx::onebot11::bot::detail::validate_onebot(installation);
   } catch (const std::exception &) {
     invalid_content();
   }
@@ -400,7 +400,7 @@ auto encode_content(const SendContent &content,
     budget.node(1); // message array or CQ string
   std::size_t cq_length = 0;
   for (const auto &leaf : composed.segments) {
-    visit_leaf(leaf, installation, codec,
+    visit_leaf(leaf, installation,
                [&](std::string_view type, std::span<const Field> fields) {
                  if (cq) {
                    emit_cq(type, fields, [&](std::string_view part) {
@@ -415,7 +415,7 @@ auto encode_content(const SendContent &content,
   std::string cq_text;
   Json message = single || cq ? Json{} : Json::array();
   for (const auto &leaf : composed.segments) {
-    visit_leaf(leaf, installation, codec,
+    visit_leaf(leaf, installation,
                [&](std::string_view type, std::span<const Field> fields) {
                  if (cq) {
                    emit_cq(type, fields, [&](std::string_view part) {

@@ -451,7 +451,7 @@ void inspect_send_wire_value(const T &value, BotWireBudget &budget,
       budget.bytes(value.size());
     } else if constexpr (std::same_as<T, BotInstallationRef>) {
       field("installation_id", value.installation_id);
-      field("surface", value.surface);
+      field("platform", value.platform);
     } else if constexpr (std::same_as<T, ConversationRef> ||
                          std::same_as<T, UserRef>) {
       field("installation", value.installation);
@@ -459,13 +459,8 @@ void inspect_send_wire_value(const T &value, BotWireBudget &budget,
     } else if constexpr (std::same_as<T, MessageRef>) {
       field("conversation", value.conversation);
       field("id", value.id);
-    } else if constexpr (std::same_as<T, SurfaceId>) {
-      budget.bytes(value.value().size());
-    } else if constexpr (std::same_as<T, ConversationId> ||
-                         std::same_as<T, UserId> ||
-                         std::same_as<T, MessageId> ||
-                         std::same_as<T, MediaId>) {
-      budget.bytes(value.serialized().size());
+    } else if constexpr (std::same_as<T, std::array<std::uint8_t, 16>>) {
+      budget.bytes(value.size());
     } else {
       static_assert(std::is_integral_v<T> || std::is_enum_v<T>,
                     "send wire budget must model every leaf encoding");

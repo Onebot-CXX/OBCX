@@ -14,17 +14,49 @@
 #include "telegram/bot/bot_send.hpp"
 #include "telegram/bot/platform_adapter.hpp"
 #include <atomic>
+#include <charconv>
+#include <limits>
 #include <type_traits>
 
 namespace obcx::core {
 namespace {
+using bot::TelegramConversationId;
+using bot::TelegramMessageId;
+using bot::TelegramUserId;
+using obcx::telegram::bot::normalize_username;
 using obcx::telegram::bot::parse_telegram_operation_response;
+using obcx::telegram::bot::validate_installation;
 using operation_detail::malformed_read;
 using operation_detail::malformed_side_effect;
-using operation_detail::optional_string;
 using operation_detail::parsed_value;
 using operation_detail::provider_failure;
-using operation_detail::provider_id;
+
+// Provider operation responses have historically accepted both a native
+// integer and its canonical decimal spelling. Convert once at that boundary.
+template <class Int>
+Int positive_provider_id(const bot::Json &document, const char *key) {
+  const auto &value = document.at(key);
+  if (value.is_number_unsigned()) {
+    const auto number = value.get<std::uint64_t>();
+    if (number > 0 &&
+        number <= static_cast<std::uint64_t>(std::numeric_limits<Int>::max()))
+      return static_cast<Int>(number);
+  } else if (value.is_number_integer()) {
+    const auto number = value.get<std::int64_t>();
+    if (number > 0 && number <= std::numeric_limits<Int>::max())
+      return static_cast<Int>(number);
+  } else if (value.is_string()) {
+    const auto &text = value.get_ref<const std::string &>();
+    if (!text.empty() && text.front() >= '1' && text.front() <= '9') {
+      Int number{};
+      const auto end = text.data() + text.size();
+      const auto [parsed, error] = std::from_chars(text.data(), end, number);
+      if (error == std::errc{} && parsed == end)
+        return number;
+    }
+  }
+  throw std::invalid_argument("invalid Telegram provider identity");
+}
 
 using FormattedEditResult =
     bot::BotOperationResult<obcx::telegram::bot::EditTextReceipt>;
@@ -175,12 +207,11 @@ auto finish_formatted_edit(std::shared_ptr<const FormattedEditWork> work)
         co_return fail(Code::TransportFailure,
                        "Telegram edit HTTP status invalid");
       const auto &value = document.at("result");
-      const auto &codec = obcx::telegram::bot::reference_codec();
       if (obcx::telegram::bot::native_conversation(
               work->message.conversation.installation, value) !=
               work->message.conversation ||
-          provider_id(value, "message_id") !=
-              codec.unpack(work->message.id).components[0] ||
+          positive_provider_id<std::int32_t>(value, "message_id") !=
+              std::get<TelegramMessageId>(work->message.id).id ||
           value.at("text") != work->rendered.text)
         throw std::invalid_argument("Telegram edited message mismatch");
       const auto entities = value.find("entities");
@@ -236,9 +267,8 @@ class TelegramOperationsComponent::Endpoint final {
 public:
   Endpoint(std::string id, bool upload, std::chrono::milliseconds budget,
            std::shared_ptr<BoundedFileReader> file_reader)
-      : installation_{std::move(id), bot::SurfaceId{"telegram.bot_api"}},
-        upload_(upload), budget_(budget), file_reader_(std::move(file_reader)) {
-  }
+      : installation_{bot::Platform::Telegram, std::move(id)}, upload_(upload),
+        budget_(budget), file_reader_(std::move(file_reader)) {}
   auto installation() const { return installation_; }
   void configure(std::shared_ptr<adapter::telegram::ProtocolAdapter>,
                  std::shared_ptr<TelegramTransport> transport,
@@ -276,20 +306,17 @@ public:
       const auto &v = parsed_value(parsed);
       if (!v.at("is_bot").get<bool>())
         throw std::invalid_argument("not bot");
-      auto id = provider_id(v, "id");
-      if (!id)
-        throw std::invalid_argument("missing user");
+      const auto id = positive_provider_id<std::int64_t>(v, "id");
       bot::SelfInfo info{
-          .user = obcx::telegram::bot::native_user(installation_, *id)};
+          .user = obcx::telegram::bot::native_user(installation_, id)};
       auto name = v.at("first_name").get<std::string>();
       if (v.contains("last_name"))
         name += " " + v.at("last_name").get<std::string>();
       if (!name.empty())
         info.display_name = std::move(name);
       if (v.contains("username"))
-        info.username =
-            codec().normalize_username(v.at("username").get<std::string>());
-      bot::binding::validate_native_self(codec(), info);
+        info.username = normalize_username(v.at("username").get<std::string>());
+      info.validate();
       const auto observation = transport_->publish_self(*request, info);
       if (!observation.accepted())
         co_return bot::failed_operation<bot::SelfInfo>(
@@ -320,7 +347,7 @@ public:
       -> boost::asio::awaitable<bot::BotOperationResult<bot::DeleteReceipt>> {
     auto p = address(r.message.conversation);
     p["method"] = "deleteMessage";
-    p["message_id"] = std::stoll(codec().unpack(r.message.id).components[0]);
+    p["message_id"] = std::get<TelegramMessageId>(r.message.id).id;
     p.erase("message_thread_id");
     auto parsed = co_await call(std::move(p), true);
     if (!parsed.ok())
@@ -332,22 +359,23 @@ public:
   }
   auto execute(const bot::GetMemberRequest &r)
       -> boost::asio::awaitable<bot::BotOperationResult<bot::MemberInfo>> {
-    if (codec().unpack(r.conversation.id).kind == "private")
+    if (std::get<TelegramConversationId>(r.conversation.id).kind ==
+        TelegramConversationId::Kind::Private)
       co_return bot::failed_operation<bot::MemberInfo>(
           bot::BotOperationErrorCode::UnsupportedAction,
           "Telegram private member lookup unavailable");
     auto p = address(r.conversation);
     p.erase("message_thread_id");
     p["method"] = "getChatMember";
-    auto uid = codec().unpack(r.user.id).components[0];
-    p["user_id"] = std::stoll(uid);
+    const auto uid = std::get<TelegramUserId>(r.user.id).id;
+    p["user_id"] = uid;
     auto parsed = co_await call(std::move(p), false);
     if (!parsed.ok())
       co_return provider_failure<bot::MemberInfo>(parsed);
     try {
       const auto &v = parsed_value(parsed);
       const auto &u = v.at("user");
-      if (provider_id(u, "id") != uid)
+      if (positive_provider_id<std::int64_t>(u, "id") != uid)
         throw std::invalid_argument("member identity mismatch");
       bot::MemberInfo info{.conversation = r.conversation, .user = r.user};
       auto name = u.at("first_name").get<std::string>();
@@ -356,8 +384,7 @@ public:
       if (!name.empty())
         info.display_name = std::move(name);
       if (u.contains("username"))
-        info.username =
-            codec().normalize_username(u.at("username").get<std::string>());
+        info.username = normalize_username(u.at("username").get<std::string>());
       info.is_bot = u.at("is_bot").get<bool>();
       const auto status = v.at("status").get<std::string>();
       if (status == "creator")
@@ -397,7 +424,8 @@ public:
       bot::BotOperationResult<bot::ConversationCapabilities>> {
     auto out = obcx::telegram::bot::bot_capabilities(
         r.conversation, upload_, static_cast<bool>(file_reader_));
-    if (codec().unpack(r.conversation.id).kind == "private")
+    if (std::get<TelegramConversationId>(r.conversation.id).kind ==
+        TelegramConversationId::Kind::Private)
       std::erase(out.operations, bot::CommonOperation::GetMember);
     if (!network::detail::TelegramMediaReadAccess::available(*transport_))
       std::erase(out.operations, bot::CommonOperation::ReadMedia);
@@ -420,11 +448,10 @@ public:
     bot::Json p;
     try {
       r.validate();
-      codec().validate(r.message);
       p = address(r.message.conversation);
       p.erase("message_thread_id");
       p["method"] = "editMessageText";
-      p["message_id"] = std::stoll(codec().unpack(r.message.id).components[0]);
+      p["message_id"] = std::get<TelegramMessageId>(r.message.id).id;
       auto text = obcx::telegram::bot::native_text(r.text, 4096);
       p["text"] = text.text;
       p["entities"] = text.entities;
@@ -440,8 +467,8 @@ public:
       const auto &v = parsed_value(parsed);
       if (obcx::telegram::bot::native_conversation(installation_, v) !=
               r.message.conversation ||
-          provider_id(v, "message_id") !=
-              codec().unpack(r.message.id).components[0])
+          positive_provider_id<std::int32_t>(v, "message_id") !=
+              std::get<TelegramMessageId>(r.message.id).id)
         throw std::invalid_argument("scope mismatch");
     } catch (...) {
       co_return malformed_side_effect<Result>("Telegram edit receipt invalid");
@@ -455,14 +482,12 @@ public:
     const auto deadline = std::chrono::steady_clock::now() + budget_;
     try {
       r.validate();
-      codec().validate(r.message);
       if (r.message.conversation.installation != installation_)
         throw std::invalid_argument("Telegram edit installation mismatch");
       auto rendered = obcx::telegram::bot::native_formatted_text(r.text, 4096);
       auto parameters = address(r.message.conversation);
       parameters.erase("message_thread_id");
-      parameters["message_id"] =
-          std::stoll(codec().unpack(r.message.id).components[0]);
+      parameters["message_id"] = std::get<TelegramMessageId>(r.message.id).id;
       parameters["text"] = rendered.text;
       parameters["entities"] = rendered.entities;
       auto body = parameters.dump();
@@ -489,9 +514,9 @@ public:
       -> boost::asio::awaitable<
           bot::BotOperationResult<obcx::telegram::bot::TopicReceipt>> {
     using Result = obcx::telegram::bot::TopicReceipt;
-    codec().validate(r.parent);
-    auto native = codec().unpack(r.parent.id);
-    if (native.kind != "group")
+    r.validate();
+    const auto &native = std::get<TelegramConversationId>(r.parent.id);
+    if (native.kind != TelegramConversationId::Kind::Group)
       co_return bot::failed_operation<Result>(
           bot::BotOperationErrorCode::InvalidRequest,
           "Telegram topic parent must be main group");
@@ -503,13 +528,12 @@ public:
       co_return provider_failure<Result>(parsed);
     try {
       const auto &v = parsed_value(parsed);
-      auto topic = provider_id(v, "message_thread_id");
-      if (!topic)
-        throw std::invalid_argument("missing topic");
-      Result result{
-          {installation_, codec().make<bot::ConversationId>(
-                              "topic", {native.components[0], *topic})},
-          v.at("name").get<std::string>()};
+      const auto topic =
+          positive_provider_id<std::int32_t>(v, "message_thread_id");
+      Result result{{installation_,
+                     TelegramConversationId{TelegramConversationId::Kind::Topic,
+                                            native.chat_id, topic}},
+                    v.at("name").get<std::string>()};
       result.validate();
       co_return bot::BotOperationResult<Result>::success(std::move(result));
     } catch (...) {
@@ -518,14 +542,13 @@ public:
   }
 
 private:
-  static const obcx::telegram::bot::TelegramReferenceCodec &codec() {
-    return obcx::telegram::bot::reference_codec();
-  }
   bot::Json address(const bot::ConversationRef &c) {
-    auto p = codec().unpack(c.id);
-    bot::Json out{{"chat_id", p.components[0]}};
-    if (p.kind == "topic")
-      out["message_thread_id"] = std::stoll(p.components[1]);
+    c.validate();
+    validate_installation(c.installation);
+    const auto &native = std::get<TelegramConversationId>(c.id);
+    bot::Json out{{"chat_id", std::to_string(native.chat_id)}};
+    if (native.topic_id)
+      out["message_thread_id"] = *native.topic_id;
     return out;
   }
   auto call(bot::Json parameters, bool side_effect)

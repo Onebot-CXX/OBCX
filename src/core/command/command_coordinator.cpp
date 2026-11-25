@@ -809,14 +809,15 @@ auto build_command_routing_table(
 
       const CommandBotKey bot_key{.platform = platform, .bot = bot_name};
       auto [active_bot, inserted] = table->bots_.try_emplace(
-          bot_key,
-          ActiveCommandBot{
-              .key = bot_key,
-              .installation = {bot_name, configured_bot->second.surface},
-              .target = configured_bot->second.command_target,
-              .adapter = std::move(adapter),
-              .source_projector = std::move(source_projector),
-          });
+          bot_key, ActiveCommandBot{
+                       .key = bot_key,
+                       .installation = {bot::platform_from_surface(
+                                            configured_bot->second.surface),
+                                        bot_name},
+                       .target = configured_bot->second.command_target,
+                       .adapter = std::move(adapter),
+                       .source_projector = std::move(source_projector),
+                   });
       if (!inserted &&
           active_bot->second.target != configured_bot->second.command_target) {
         return command_failure("command_bot_metadata_conflict",

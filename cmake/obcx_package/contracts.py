@@ -65,6 +65,9 @@ TOOLCHAIN = {"cpp_standard": {"type": "integer", "enum": [20, 23, 26]},
              "pic": {"type": "boolean", "const": True}}
 
 
+ACTOR_ABI_GENERATION = 3
+
+
 def package_branch(kind: str) -> dict:
     fields = {"schema_version": integer(SCHEMA_VERSION),
               "package": obj({"id": ID, "name": NAME, "version": VERSION, "kind": choice(kind)}),
@@ -75,10 +78,11 @@ def package_branch(kind: str) -> dict:
               "dependencies": DEPENDENCIES, "test_dependencies": TEST_DEPENDENCIES,
               "compatibility": obj(TOOLCHAIN if kind == "library" else {
                   **TOOLCHAIN, "cpp_standard": integer(26), "obcx": RANGE,
-                  "actor_abi_min": integer(2), "actor_abi_max": integer(2),
+                  "actor_abi_min": integer(ACTOR_ABI_GENERATION),
+                  "actor_abi_max": integer(ACTOR_ABI_GENERATION),
                   "reflection_macro": integer(202506)}), "publication": PUBLICATION}
     if kind == "actor":
-        fields["actor"] = obj({"name": NAME, "abi": integer(2),
+        fields["actor"] = obj({"name": NAME, "abi": integer(ACTOR_ABI_GENERATION),
                                "entrypoint": choice("obcx_create_actor_v2"),
                                "input_contract_schema": integer(3)})
     return obj(fields)

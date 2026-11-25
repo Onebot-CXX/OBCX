@@ -18,8 +18,8 @@ struct BotInstallationMetadata {
   std::string command_target;
 
   void validate() const {
-    bot::BotInstallationRef{.installation_id = installation_id,
-                            .surface = surface}
+    bot::BotInstallationRef{bot::platform_from_surface(surface),
+                            installation_id}
         .validate();
     if (!bot::detail::valid_bot_id(transport) ||
         !bot::detail::valid_bot_id(ingress_platform)) {
