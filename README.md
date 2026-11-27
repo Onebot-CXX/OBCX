@@ -209,6 +209,7 @@ Actor 只能解析在 `actors.<name>.secrets` 中授权的名称，引用未授�
 # secrets.toml（chmod 600，不要提交）
 qq_access_token = ""
 telegram_bot_token = "123456:ABC..."
+satori_bot_token = "replace-with-your-koishi-server-token"
 ```
 
 ```toml
@@ -243,6 +244,25 @@ action_timeout_ms = 30000
 poll_timeout_ms = 25000
 poll_force_close_ms = 30000
 poll_retry_interval_ms = 3000
+
+# 示例值，不是默认值。satori_platform 和 self_id 必须与 Koishi 登录一致。
+[bots.koishi_bot]
+enabled = true
+surface = "satori.v1"
+transport = "satori"
+
+[bots.koishi_bot.connection]
+host = "127.0.0.1"
+port = 5140
+base_path = "/satori"
+use_tls = false
+access_token = { secret = "satori_bot_token" }
+satori_platform = "discord"
+self_id = "123456789012345678"
+connect_timeout_ms = 5000
+action_timeout_ms = 10000
+heartbeat_interval_ms = 10000
+self_identity_refresh_interval_ms = 60000
 
 [actor_runtime.scheduler]
 policy = "stealing"
@@ -387,6 +407,9 @@ TUI 反馈只确认“**已发出复制请求**”，不证明远端剪贴板已
 
 ### 配置校验
 
+每个 Satori 安装只绑定一个 Koishi 登录。读取外部消息附件时，OBCX 通过已配置的
+Koishi 服务代理下载，不直接访问附件 URL。请在 Koishi 中仅允许需要的附件来源。
+
 执行配置和 actor contract 校验：
 
 ```bash
@@ -395,8 +418,8 @@ TUI 反馈只确认“**已发出复制请求**”，不证明远端剪贴板已
 
 `--validate-config` 会解析 typed bot variant、验证固定 component recipe、数据库
 provider、actor contract 与依赖，以及 pipeline source、stage 依赖和
-`await`/`async` mode。它不会 assemble/start `BotInstallation`、打开 provider
-连接、发布命令目录或建立 bot ingress；actor 侧仍通过生产
+`await`/`async` mode。它会组装并准备启用的 `BotInstallation`，但不会启动 bot、
+打开 provider 连接、发布命令目录或接收事件；actor 侧仍通过生产
 `RuntimeGenerationBuilder` 完成 DSO contract、配置和 generation preparation 校验。
 
 Bridge 的 bot、媒体与群组映射选项可参考

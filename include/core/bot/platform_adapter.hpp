@@ -10,6 +10,7 @@ namespace obcx::core {
 class PlatformAdapter {
 public:
   virtual ~PlatformAdapter() = default;
+  [[nodiscard]] virtual auto supports_topics() const noexcept -> bool = 0;
   [[nodiscard]] virtual auto platform() const -> bot::Platform = 0;
   [[nodiscard]] virtual auto normalize_message(const bot::BotInstallationRef &,
                                                const common::MessageEvent &,

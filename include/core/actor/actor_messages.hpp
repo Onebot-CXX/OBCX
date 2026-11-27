@@ -173,7 +173,15 @@ struct SourceMessageIdentity {
     message.validate();
     const auto &conversation = message.conversation;
     const auto native_message_id = std::visit(
-        [](const auto &id) -> std::int64_t { return id.id; }, message.id);
+        [](const auto &id) -> std::int64_t {
+          if constexpr (std::same_as<std::decay_t<decltype(id)>,
+                                     bot::SatoriMessageId>)
+            throw std::invalid_argument(
+                "message store does not support Satori IDs");
+          else
+            return id.id;
+        },
+        message.id);
     if (const auto *qq =
             std::get_if<bot::OneBotConversationId>(&conversation.id))
       return {"qq", conversation.installation.installation_id,

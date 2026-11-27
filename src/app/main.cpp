@@ -352,7 +352,12 @@ public:
           core::ProcessConfigAccess::plans(*config_snapshot);
       try {
         for (const auto &plan : bot_plans) {
-          (void)core::BotInstallationAssembler::validate(*plan);
+          if (validation_only && plan->metadata().enabled) {
+            auto installation = core::BotInstallationAssembler::assemble(*plan);
+            installation->prepare();
+          } else {
+            (void)core::BotInstallationAssembler::validate(*plan);
+          }
         }
       } catch (const std::exception &error) {
         OBCX_ERROR("Bot config is invalid: {}", error.what());

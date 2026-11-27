@@ -4,76 +4,233 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/error.hpp>
+#include <boost/asio/ssl.hpp>
 #include <boost/asio/use_awaitable.hpp>
-#include <boost/system/errc.hpp>
+#include <boost/beast/websocket/ssl.hpp>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
+#include <variant>
 
 namespace obcx::network {
+namespace ssl = asio::ssl;
 
-WebsocketClient::WebsocketClient(asio::io_context &ioc) : ws_(ioc) {}
+struct WebsocketClient::Transport {
+  using PlainStream = websocket::stream<beast::tcp_stream>;
+  using SecureStream = websocket::stream<ssl::stream<beast::tcp_stream>>;
+  struct TlsStream {
+    explicit TlsStream(const asio::any_io_executor &executor)
+        : context(make_context()), stream(executor, context) {}
+
+    static auto make_context() -> ssl::context {
+      ssl::context context{ssl::context::tls_client};
+      context.set_default_verify_paths();
+      return context;
+    }
+
+    ssl::context context;
+    SecureStream stream;
+  };
+
+  using Stream = std::variant<PlainStream, TlsStream>;
+
+  Transport(const asio::any_io_executor &executor, bool use_tls,
+            std::chrono::milliseconds timeout)
+      : stream(use_tls ? Stream(std::in_place_type<TlsStream>, executor)
+                       : Stream(std::in_place_type<PlainStream>, executor)),
+        resolver(executor), deadline(executor), timeout(timeout) {}
+
+  template <class Function> decltype(auto) visit(Function &&function) {
+    return std::visit(
+        [&](auto &value) -> decltype(auto) {
+          if constexpr (std::is_same_v<std::decay_t<decltype(value)>,
+                                       TlsStream>)
+            return function(value.stream);
+          else
+            return function(value);
+        },
+        stream);
+  }
+
+  auto socket() -> tcp::socket & {
+    return visit([](auto &ws) -> tcp::socket & {
+      return beast::get_lowest_layer(ws).socket();
+    });
+  }
+
+  void finish_connect() {
+    connecting = false;
+    deadline.cancel();
+  }
+
+  void abort_connect() {
+    finish_connect();
+    resolver.cancel();
+    close_socket();
+  }
+
+  void close_socket() {
+    beast::error_code ignored;
+    static_cast<void>(socket().close(ignored));
+  }
+
+  void check_connecting() const {
+    if (!connecting)
+      throw beast::system_error{asio::error::operation_aborted};
+  }
+
+  Stream stream;
+  tcp::resolver resolver;
+  asio::steady_timer deadline;
+  std::chrono::milliseconds timeout;
+  bool connecting = true;
+  bool timed_out = false;
+  bool closing = false;
+};
+
+WebsocketClient::WebsocketClient(asio::io_context &ioc)
+    : executor_(ioc.get_executor()) {}
 
 auto WebsocketClient::run(std::string host, std::string port,
                           std::string access_token,
                           MessageHandler on_connection,
                           MessageHandlerFactory before_read)
     -> asio::awaitable<void> {
+  return run(WebsocketConnectOptions{std::move(host), std::move(port), "/",
+                                     false, std::chrono::seconds{30},
+                                     std::move(access_token), 16 * 1024 * 1024},
+             std::move(on_connection), std::move(before_read));
+}
+
+auto WebsocketClient::run(WebsocketConnectOptions options,
+                          MessageHandler on_connection,
+                          MessageHandlerFactory before_read)
+    -> asio::awaitable<void> {
   if (!on_connection || !before_read)
     throw std::invalid_argument(
         "WebSocket requires connection and read handlers");
-  host_ = std::move(host);
-  access_token_ = std::move(access_token);
-  on_message_ = std::move(on_connection);
-  auto port_str = port;
+  constexpr auto max_connect_timeout =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::duration::max() / 2);
+  if (options.connect_timeout <= std::chrono::milliseconds::zero() ||
+      options.connect_timeout > max_connect_timeout || options.target.empty() ||
+      options.target.front() != '/' || options.maximum_message_bytes == 0)
+    throw std::invalid_argument("Invalid WebSocket target or connect timeout");
+  if (transport_)
+    throw std::logic_error("WebSocket is already running");
+  if (close_requested_) {
+    on_connection(asio::error::operation_aborted, "");
+    co_return;
+  }
 
+  const auto executor = co_await asio::this_coro::executor;
+  const auto scheme = options.use_tls ? "wss" : "ws";
+  beast::error_code failure;
   try {
-    tcp::resolver resolver(co_await asio::this_coro::executor);
-    auto const results =
-        co_await resolver.async_resolve(host_, port_str, asio::use_awaitable);
+    auto transport = std::make_shared<Transport>(executor, options.use_tls,
+                                                 options.connect_timeout);
+    transport_ = transport;
+    transport->deadline.expires_after(transport->timeout);
+    transport->deadline.async_wait([transport](beast::error_code error) {
+      if (!error && transport->connecting) {
+        transport->timed_out = true;
+        transport->abort_connect();
+      }
+    });
 
-    auto &lowest_layer = beast::get_lowest_layer(ws_);
-    lowest_layer.expires_after(std::chrono::seconds(30));
-    co_await lowest_layer.async_connect(results, asio::use_awaitable);
+    auto host = options.host;
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']')
+      host = host.substr(1, host.size() - 2);
+    const auto endpoints = co_await transport->resolver.async_resolve(
+        host, options.port, asio::use_awaitable);
+    transport->check_connecting();
 
-    lowest_layer.expires_never();
-    ws_.set_option(websocket::stream_base::decorator(
-        [this](websocket::request_type &req) -> void {
-          if (!access_token_.empty()) {
-            req.set(beast::http::field::authorization,
-                    "Bearer " + access_token_);
-          }
-          req.set(beast::http::field::host, host_);
-          req.set(beast::http::field::user_agent, "OBCX-Framework");
-        }));
-    co_await ws_.async_handshake(host_, "/", asio::use_awaitable);
+    auto run_stream = [&](auto &ws) -> asio::awaitable<void> {
+      if constexpr (std::is_same_v<std::decay_t<decltype(ws)>,
+                                   Transport::SecureStream>) {
+        auto &tls = ws.next_layer();
+        tls.set_verify_mode(ssl::verify_peer);
+        tls.set_verify_callback(ssl::host_name_verification(host));
 
-    OBCX_DEBUG("WebSocket connected to ws://{}:{}", host_, port_str);
+        // SNI carries DNS names, not IP address literals.
+        beast::error_code address_error;
+        static_cast<void>(asio::ip::make_address(host, address_error));
+        if (address_error &&
+            SSL_set_tlsext_host_name(tls.native_handle(), host.c_str()) != 1)
+          throw beast::system_error{{static_cast<int>(ERR_get_error()),
+                                     asio::error::get_ssl_category()},
+                                    "Could not set WebSocket TLS server name"};
+      }
 
-    start_writer();
+      co_await beast::get_lowest_layer(ws).async_connect(endpoints,
+                                                         asio::use_awaitable);
+      transport->check_connecting();
+      if constexpr (std::is_same_v<std::decay_t<decltype(ws)>,
+                                   Transport::SecureStream>) {
+        co_await ws.next_layer().async_handshake(ssl::stream_base::client,
+                                                 asio::use_awaitable);
+        transport->check_connecting();
+      }
 
-    // Notify upper layer of successful connection with an empty error code.
-    on_message_({}, "");
+      auto host_header =
+          host.find(':') != std::string::npos ? '[' + host + ']' : options.host;
+      if (options.port != (options.use_tls ? "443" : "80"))
+        host_header += ':' + options.port;
+      ws.read_message_max(options.maximum_message_bytes);
+      ws.set_option(websocket::stream_base::decorator(
+          [token = std::move(options.access_token)](
+              websocket::request_type &request) mutable {
+            if (token && !token->empty()) {
+              request.set(beast::http::field::authorization,
+                          "Bearer " + *token);
+              token.reset();
+            }
+            request.set(beast::http::field::user_agent, "OBCX-Framework");
+          }));
+      co_await ws.async_handshake(host_header, options.target,
+                                  asio::use_awaitable);
+      transport->check_connecting();
+      transport->finish_connect();
 
-    while (ws_.is_open()) {
-      buffer_.clear();
-      auto on_read = before_read();
-      if (!on_read)
-        throw std::invalid_argument("WebSocket read handler must be nonempty");
-      co_await ws_.async_read(buffer_, asio::use_awaitable);
-      on_read({}, beast::buffers_to_string(buffer_.data()));
-    }
-  } catch (const beast::system_error &se) {
-    // The owner reports disconnects once per outage from this error code.
-    OBCX_DEBUG("WebSocket ws://{}:{} closed: {}", host_, port_str,
-               se.code().message());
-    on_message_(se.code(), "");
-  } catch (const std::exception &e) {
-    OBCX_ERROR("WebSocket ws://{}:{} failed: {}", host_, port_str, e.what());
-    beast::error_code ec = asio::error::fault;
-    on_message_(ec, "");
+      OBCX_DEBUG("WebSocket connected to {}://{}:{}", scheme, options.host,
+                 options.port);
+      start_writer(transport);
+      on_connection({}, "");
+
+      beast::flat_buffer buffer;
+      while (ws.is_open() && !transport->closing) {
+        buffer.clear();
+        auto on_read = before_read();
+        if (!on_read)
+          throw std::invalid_argument(
+              "WebSocket read handler must be nonempty");
+        co_await ws.async_read(buffer, asio::use_awaitable);
+        if (!transport->closing)
+          on_read({}, beast::buffers_to_string(buffer.data()));
+      }
+    };
+    co_await transport->visit(run_stream);
+  } catch (const beast::system_error &error) {
+    failure = transport_ && transport_->timed_out
+                  ? beast::error_code{beast::error::timeout}
+                  : error.code();
+    OBCX_DEBUG("WebSocket {}://{}:{} closed: {}", scheme, options.host,
+               options.port, failure.message());
+  } catch (const std::exception &error) {
+    failure = asio::error::fault;
+    OBCX_ERROR("WebSocket {}://{}:{} failed: {}", scheme, options.host,
+               options.port, error.what());
   }
 
   stop_writer();
+  if (auto transport = std::exchange(transport_, nullptr);
+      transport && !transport->closing)
+    transport->abort_connect();
+  // The owner reports disconnects once per outage from this error code.
+  if (failure)
+    on_connection(failure, "");
 }
 
 namespace {
@@ -109,39 +266,75 @@ auto WebsocketClient::send(std::string message, WriteEligibility eligible)
 }
 
 auto WebsocketClient::close() -> asio::awaitable<void> {
-  if (ws_.is_open()) {
-    try {
-      co_await ws_.async_close(websocket::close_code::normal,
-                               asio::use_awaitable);
-    } catch (const beast::system_error &se) {
-      if (se.code() != websocket::error::closed) {
-        OBCX_ERROR("WebSocket close error: {}", se.what());
-      }
-    } catch (const std::exception &e) {
-      OBCX_ERROR("WebSocket caught unhandled exception during close: {}",
-                 e.what());
-    }
+  if (std::exchange(close_requested_, true))
+    co_return;
+  const auto transport = transport_;
+  if (!transport)
+    co_return;
+  transport->closing = true;
+  stop_writer();
+  if (transport->connecting) {
+    transport->abort_connect();
+    co_return;
   }
+  try {
+    // Bound the close handshake even if Beast is waiting on an active write.
+    transport->deadline.expires_after(transport->timeout);
+    transport->deadline.async_wait([transport](beast::error_code error) {
+      if (!error)
+        transport->close_socket();
+    });
+    const auto close_stream = [](auto &ws) -> asio::awaitable<void> {
+      if (ws.is_open())
+        co_await ws.async_close(websocket::close_code::normal,
+                                asio::use_awaitable);
+    };
+    co_await transport->visit(close_stream);
+  } catch (const beast::system_error &error) {
+    if (error.code() != websocket::error::closed) {
+      OBCX_ERROR("WebSocket close error: {}", error.what());
+    }
+  } catch (const std::exception &error) {
+    OBCX_ERROR("WebSocket close failed: {}", error.what());
+  }
+  transport->deadline.cancel();
+  transport->close_socket();
 }
 
-void WebsocketClient::start_writer() {
+void WebsocketClient::abort() {
+  close_requested_ = true;
+  if (const auto transport = transport_) {
+    transport->closing = true;
+    transport->abort_connect();
+  }
+  stop_writer();
+}
+
+void WebsocketClient::start_writer(std::shared_ptr<Transport> transport) {
+  const auto executor = transport->deadline.get_executor();
   auto queue = std::make_shared<detail::WebsocketWriteQueue>(
-      ws_.get_executor(), 100,
-      [this](const std::string &message) -> asio::awaitable<void> {
-        co_await ws_.async_write(asio::buffer(message), asio::use_awaitable);
+      executor, 100,
+      [transport](const std::string &message) -> asio::awaitable<void> {
+        if (transport->closing)
+          throw beast::system_error{asio::error::operation_aborted};
+        co_await transport->visit([&message](auto &ws) {
+          return ws.async_write(asio::buffer(message), asio::use_awaitable);
+        });
         OBCX_DEBUG("WebSocket message sent: bytes={}", message.size());
       },
-      [this] {
-        beast::error_code error;
-        static_cast<void>(beast::get_lowest_layer(ws_).socket().cancel(
-            error)); // NOLINT(bugprone-unused-return-value)
+      [transport] {
+        // Let the closing handshake finish rather than cancelling its socket.
+        if (!transport->closing) {
+          beast::error_code ignored;
+          static_cast<void>(transport->socket().cancel(ignored));
+        }
       });
   {
     std::scoped_lock lock(write_queue_mutex_);
     write_queue_ = queue;
   }
   asio::co_spawn(
-      ws_.get_executor(),
+      executor,
       [queue = std::move(queue)]() -> asio::awaitable<void> {
         co_await queue->run();
       },

@@ -1,5 +1,6 @@
 #include "common/config_snapshot.hpp"
 #include "common/bot_metadata_document.hpp"
+#include "core/bot/ids.hpp"
 
 #include <algorithm>
 #include <queue>
@@ -260,7 +261,12 @@ void validate_command_policy(const toml::table *policy, const bool group,
     const auto platform = (*entry)["platform"].value<std::string>();
     const auto bot = (*entry)["bot"].value<std::string>();
     const auto native = (*entry)[native_key].value<std::string>();
-    if (!platform || (*platform != "telegram" && *platform != "qq")) {
+    const auto platform_active =
+        platform && obcx::bot::detail::valid_bot_id(*platform) &&
+        std::ranges::any_of(bots, [&](const auto &candidate) {
+          return candidate.enabled && candidate.ingress_platform == *platform;
+        });
+    if (!platform_active) {
       errors.push_back(ConfigValidationError{
           .code = "invalid_command_access_platform",
           .message = "command access platform must be normalized and active",

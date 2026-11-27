@@ -119,12 +119,29 @@ set(OBCX_TELEGRAM_RUNTIME_SOURCES
 )
 add_library(obcx_telegram_runtime_objects OBJECT ${OBCX_TELEGRAM_RUNTIME_SOURCES})
 
-# The generic archive is independently linkable without either platform module.
+set(OBCX_SATORI_RUNTIME_SOURCES
+    satori/adapter/element_codec.cpp
+    satori/adapter/protocol_adapter.cpp
+    satori/bot/command_adapter.cpp
+    satori/bot/configuration.cpp
+    satori/bot/event_ingress.cpp
+    satori/bot/operations.cpp
+    satori/bot/platform_adapter.cpp
+    satori/bot/protocol.cpp
+    satori/bot/received_media.cpp
+    satori/bot/recipe.cpp
+    satori/bot/transport.cpp
+    satori/network/connection_manager.cpp
+)
+add_library(obcx_satori_runtime_objects OBJECT ${OBCX_SATORI_RUNTIME_SOURCES})
+
+# The generic archive is independently linkable without platform modules.
 add_library(obcx_generic_runtime STATIC $<TARGET_OBJECTS:obcx_generic_runtime_objects>)
 add_library(obcx_core SHARED
   $<TARGET_OBJECTS:obcx_generic_runtime_objects>
   $<TARGET_OBJECTS:obcx_onebot11_runtime_objects>
-  $<TARGET_OBJECTS:obcx_telegram_runtime_objects>)
+  $<TARGET_OBJECTS:obcx_telegram_runtime_objects>
+  $<TARGET_OBJECTS:obcx_satori_runtime_objects>)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -155,7 +172,8 @@ target_link_libraries(
 # Identical toolchain/network definitions across object boundaries. These
 # implementation targets are process-private and are not exported in the SDK.
 foreach(_runtime IN ITEMS obcx_generic_runtime_objects obcx_onebot11_runtime_objects
-                          obcx_telegram_runtime_objects obcx_generic_runtime)
+                          obcx_telegram_runtime_objects obcx_satori_runtime_objects
+                          obcx_generic_runtime)
   target_include_directories(${_runtime} PUBLIC
     ${CMAKE_SOURCE_DIR}/include ${CMAKE_BINARY_DIR}/generated)
   target_link_libraries(${_runtime} PUBLIC fmt::fmt
@@ -191,12 +209,13 @@ target_link_libraries(obcx_generic_runtime_objects PRIVATE CURL::libcurl)
 target_link_libraries(obcx_generic_runtime PRIVATE CURL::libcurl)
 target_link_libraries(obcx_onebot11_runtime_objects PRIVATE obcx_generic_runtime)
 target_link_libraries(obcx_telegram_runtime_objects PRIVATE obcx_generic_runtime)
+target_link_libraries(obcx_satori_runtime_objects PRIVATE obcx_generic_runtime)
 
 target_compile_features(obcx_core PUBLIC cxx_std_26)
 target_compile_options(obcx_core PUBLIC -freflection)
 foreach(_runtime IN ITEMS obcx_core obcx_generic_runtime_objects
                           obcx_onebot11_runtime_objects obcx_telegram_runtime_objects
-                          obcx_generic_runtime)
+                          obcx_satori_runtime_objects obcx_generic_runtime)
   if(APPLE)
     target_compile_definitions(${_runtime} PRIVATE
       OBCX_INSTALL_NAME_TOOL_EXECUTABLE="${OBCX_INSTALL_NAME_TOOL_EXECUTABLE}"
@@ -230,7 +249,7 @@ endif()
 set_target_properties(
   obcx_core PROPERTIES POSITION_INDEPENDENT_CODE ON
                        OBCX_SDK_VERSION "${PROJECT_VERSION}"
-                       OBCX_ACTOR_ABI_GENERATION 3
+                       OBCX_ACTOR_ABI_GENERATION 4
                        EXPORT_PROPERTIES "OBCX_SDK_VERSION;OBCX_ACTOR_ABI_GENERATION"
                        INSTALL_RPATH_USE_LINK_PATH TRUE)
 
@@ -253,7 +272,7 @@ target_compile_features(bot_common_sdk INTERFACE cxx_std_26)
 target_compile_options(bot_common_sdk INTERFACE -freflection)
 target_link_libraries(bot_common_sdk INTERFACE
   obcx_core nlohmann_json::nlohmann_json ${BOOST_SYSTEM_TARGET} Threads::Threads)
-foreach(_platform IN ITEMS onebot11 telegram)
+foreach(_platform IN ITEMS onebot11 telegram satori)
   add_library(bot_${_platform}_sdk INTERFACE)
   add_library(obcx::bot_${_platform}_sdk ALIAS bot_${_platform}_sdk)
   target_link_libraries(bot_${_platform}_sdk INTERFACE bot_common_sdk)
@@ -263,6 +282,7 @@ endforeach()
 
 # Install the library target
 install(TARGETS obcx_core bot_common_sdk bot_onebot11_sdk bot_telegram_sdk
+    bot_satori_sdk
     EXPORT obcx-sdk-targets
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -367,6 +387,13 @@ install(FILES
     ${CMAKE_SOURCE_DIR}/include/telegram/bot/bot_operations.hpp
     ${CMAKE_SOURCE_DIR}/include/telegram/bot/bot_views.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/obcx/telegram/bot)
+
+install(FILES
+    ${CMAKE_SOURCE_DIR}/include/satori/bot/actions.hpp
+    ${CMAKE_SOURCE_DIR}/include/satori/bot/types.hpp
+    ${CMAKE_SOURCE_DIR}/include/satori/bot/operations.hpp
+    ${CMAKE_SOURCE_DIR}/include/satori/bot/client.hpp
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/obcx/satori/bot)
 
 install(FILES
     ${CMAKE_SOURCE_DIR}/include/core/infrastructure/db_manager.hpp

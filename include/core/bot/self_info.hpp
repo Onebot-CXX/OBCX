@@ -83,7 +83,8 @@ struct OperationTraits<GetSelfRequest>
     : OperationContract<GetSelfRequest, SelfInfo, false> {
   static auto supports_surface(const SurfaceId &surface) -> bool {
     return surface == SurfaceId{"onebot11.qq"} ||
-           surface == SurfaceId{"telegram.bot_api"};
+           surface == SurfaceId{"telegram.bot_api"} ||
+           surface == SurfaceId{"satori.v1"};
   }
   static auto installation(const request_type &request)
       -> const BotInstallationRef & {

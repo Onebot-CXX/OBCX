@@ -80,13 +80,16 @@ constexpr std::uint64_t kMaximumResponseHeaderBytes = 64ULL * 1024ULL;
 }
 
 [[nodiscard]] auto request_url(const common::ConnectionConfig &config,
-                               std::string_view path) -> std::string {
+                               std::string_view path, bool explicit_transport)
+    -> std::string {
   std::string host = config.host;
   if (host.find(':') != std::string::npos &&
       !(host.starts_with('[') && host.ends_with(']'))) {
     host = '[' + host + ']';
   }
-  const auto scheme = config.port == 443 || config.use_ssl ? "https" : "http";
+  const auto scheme =
+      config.use_ssl || (!explicit_transport && config.port == 443) ? "https"
+                                                                    : "http";
   std::string normalized_path;
   if (path.empty()) {
     normalized_path = "/";
@@ -102,22 +105,23 @@ constexpr std::uint64_t kMaximumResponseHeaderBytes = 64ULL * 1024ULL;
 }
 
 [[nodiscard]] auto curl_request(
-    const common::ConnectionConfig &config,
-    const std::optional<detail::CurlProxySettings> &proxy,
+    const HttpClientState::Settings &settings,
     const detail::CurlHttpMethod method, std::string_view path,
     std::string_view body, const std::map<std::string, std::string> &headers,
     const std::uint64_t response_body_limit) -> detail::CurlRequest {
+  const auto &config = settings.config;
   return {
       .method = method,
-      .url = request_url(config, path),
+      .url = request_url(config, path, settings.explicit_transport),
       .headers = build_headers(config, body, headers),
       .body = std::string{body},
       .connect_timeout = config.connect_timeout,
-      .total_timeout = config.connect_timeout,
+      .total_timeout = settings.explicit_transport ? config.action_timeout
+                                                   : config.connect_timeout,
       .maximum_response_bytes = response_body_limit,
       .maximum_header_bytes = kMaximumResponseHeaderBytes,
       .ca_bundle = std::nullopt,
-      .proxy = proxy,
+      .proxy = settings.proxy,
   };
 }
 
@@ -148,7 +152,7 @@ auto request_until_owned(std::shared_ptr<HttpClientState> self,
     auto driver = self->driver();
     detail::CurlRequest request{
         .method = method,
-        .url = request_url(settings.config, path),
+        .url = request_url(settings.config, path, settings.explicit_transport),
         .headers = build_headers(settings.config, body, headers),
         .body = std::move(body),
         .connect_timeout = settings.config.connect_timeout,
@@ -295,6 +299,14 @@ HttpClient::HttpClient(asio::any_io_executor executor,
 
 HttpClient::~HttpClient() { pimpl_->state->close(); }
 
+auto detail::HttpCallAccess::make_explicit_client(
+    asio::any_io_executor executor, const common::ConnectionConfig &config)
+    -> std::unique_ptr<HttpClient> {
+  auto client = std::make_unique<HttpClient>(std::move(executor), config);
+  client->pimpl_->state->explicit_transport = true;
+  return client;
+}
+
 auto detail::HttpCallAccess::get_until(
     HttpClient &client, std::string path,
     std::map<std::string, std::string> headers,
@@ -355,8 +367,8 @@ auto HttpClientState::perform(
     throw std::invalid_argument("HTTP response body limit must be positive");
   }
   auto driver = self->driver();
-  auto value = curl_request(settings.config, settings.proxy, method, path, body,
-                            headers, selected_limit);
+  auto value =
+      curl_request(settings, method, path, body, headers, selected_limit);
   const std::string_view method_name =
       method == detail::CurlHttpMethod::Post  ? "POST"
       : method == detail::CurlHttpMethod::Get ? "GET"

@@ -1,5 +1,7 @@
 #include "core/actor/command_availability.hpp"
 
+#include "core/bot/ids.hpp"
+
 #include <algorithm>
 
 namespace obcx::command {
@@ -15,9 +17,8 @@ auto valid_id(const std::string_view value) noexcept -> bool {
 } // namespace
 
 auto valid_scope(const GroupScope &scope) noexcept -> bool {
-  if ((scope.platform != "telegram" && scope.platform != "qq") ||
-      !valid_id(scope.bot) || !valid_id(scope.group_id) ||
-      (scope.platform == "qq" && scope.topic != TopicSelection::None)) {
+  if (!obcx::bot::detail::valid_bot_id(scope.platform) ||
+      !valid_id(scope.bot) || !valid_id(scope.group_id)) {
     return false;
   }
   switch (scope.topic) {
@@ -34,8 +35,7 @@ auto matches(const GroupScope &scope, const Subject &subject) noexcept -> bool {
   if (!valid_scope(scope) || subject.conversation != ConversationKind::Group ||
       subject.platform != scope.platform || subject.bot != scope.bot ||
       subject.group_id != scope.group_id ||
-      (subject.topic_id &&
-       (subject.platform != "telegram" || *subject.topic_id <= 0))) {
+      (subject.topic_id && *subject.topic_id <= 0)) {
     return false;
   }
   switch (scope.topic) {

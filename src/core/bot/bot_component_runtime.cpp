@@ -262,23 +262,41 @@ void BotInstallation::assemble() {
   }
 }
 
+void BotInstallation::prepare_locked() {
+  for (const auto index : lifecycle_order_) {
+    prepared_order_.push_back(index);
+    components_[index]->prepare(capabilities_);
+  }
+  state_.store(BotInstallationState::Prepared, std::memory_order_release);
+}
+
+void BotInstallation::prepare() {
+  std::scoped_lock lock(lifecycle_mutex_);
+  if (state() != BotInstallationState::Assembled)
+    throw BotComponentRuntimeError(
+        "only an assembled bot installation can prepare");
+  try {
+    prepare_locked();
+  } catch (...) {
+    rollback();
+    throw;
+  }
+}
+
 void BotInstallation::start() {
   if (state() == BotInstallationState::Constructed) {
     assemble();
   }
 
   std::scoped_lock lock(lifecycle_mutex_);
-  if (state() != BotInstallationState::Assembled) {
+  if (state() != BotInstallationState::Assembled &&
+      state() != BotInstallationState::Prepared) {
     throw BotComponentRuntimeError(
-        "only an assembled bot installation can start");
+        "only an assembled or prepared bot installation can start");
   }
   try {
-    prepared_order_.clear();
-    for (const auto index : lifecycle_order_) {
-      prepared_order_.push_back(index);
-      components_[index]->prepare(capabilities_);
-    }
-    state_.store(BotInstallationState::Prepared, std::memory_order_release);
+    if (state() == BotInstallationState::Assembled)
+      prepare_locked();
     for (const auto index : lifecycle_order_) {
       components_[index]->start();
     }

@@ -15,6 +15,7 @@ struct HttpClientState {
     common::ConnectionConfig config;
     std::optional<detail::CurlProxySettings> proxy;
     std::uint64_t response_body_limit;
+    bool explicit_transport;
   };
 
   HttpClientState(asio::any_io_executor executor, common::ConnectionConfig cfg)
@@ -28,7 +29,7 @@ struct HttpClientState {
       throw HttpClientError("HTTP client is closed",
                             HttpRequestSubmissionState::DefinitelyNotSubmitted);
     }
-    return {config, proxy, response_body_limit};
+    return {config, proxy, response_body_limit, explicit_transport};
   }
 
   auto driver() -> std::shared_ptr<detail::CurlAsioMulti> {
@@ -78,6 +79,7 @@ struct HttpClientState {
   std::atomic<bool> connected{false};
   std::uint64_t response_body_limit{HttpClient::kDefaultResponseBodyLimit};
   std::optional<detail::CurlProxySettings> proxy;
+  bool explicit_transport{};
 
 private:
   // This context belongs to the client owner, never to an awaiting caller.

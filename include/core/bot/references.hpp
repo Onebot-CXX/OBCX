@@ -16,7 +16,8 @@ struct BotInstallationRef {
   void validate() const {
     detail::validate_identifier(installation_id, "installation_id", 256);
     detail::validate_utf8(installation_id);
-    if (platform != Platform::OneBot11 && platform != Platform::Telegram)
+    if (platform != Platform::OneBot11 && platform != Platform::Telegram &&
+        platform != Platform::Satori)
       throw std::invalid_argument("unsupported bot platform");
   }
 

@@ -119,15 +119,16 @@ inline auto required_duration(const toml::table &table,
   return std::chrono::milliseconds{*value};
 }
 
-// The five-minute self refresh default is explicitly approved by the operator.
-// It is not an action timeout: overrides may exceed the 300000ms action limit.
-inline auto self_identity_refresh_interval(const toml::table &table,
-                                           std::string_view path)
+inline auto required_self_identity_refresh_interval(const toml::table &table,
+                                                    std::string_view path)
     -> std::chrono::milliseconds {
   constexpr auto key = "self_identity_refresh_interval_ms";
   const auto *node = table.get(key);
-  if (!node)
-    return std::chrono::milliseconds{300000};
+  if (!node) {
+    const auto field = std::string{path} + "." + key;
+    bot_configuration_error("missing_bot_configuration_value", field,
+                            field + " must be specified explicitly");
+  }
   const auto value =
       node->is_integer() ? node->value<std::int64_t>() : std::nullopt;
   constexpr auto maximum =
@@ -142,6 +143,16 @@ inline auto self_identity_refresh_interval(const toml::table &table,
             " must be a positive representable integer millisecond interval");
   }
   return std::chrono::milliseconds{*value};
+}
+
+// The five-minute self refresh default is explicitly approved by the operator.
+// It is not an action timeout: overrides may exceed the 300000ms action limit.
+inline auto self_identity_refresh_interval(const toml::table &table,
+                                           std::string_view path)
+    -> std::chrono::milliseconds {
+  if (!table.contains("self_identity_refresh_interval_ms"))
+    return std::chrono::milliseconds{300000};
+  return required_self_identity_refresh_interval(table, path);
 }
 
 } // namespace obcx::core::configuration

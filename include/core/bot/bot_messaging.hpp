@@ -507,7 +507,8 @@ template <> struct GatewayCodec<SendMessageRequest> {
 
 inline auto bot_supports_surface(const SurfaceId &surface) -> bool {
   return surface == SurfaceId{"onebot11.qq"} ||
-         surface == SurfaceId{"telegram.bot_api"};
+         surface == SurfaceId{"telegram.bot_api"} ||
+         surface == SurfaceId{"satori.v1"};
 }
 template <>
 struct OperationTraits<SendMessageRequest>

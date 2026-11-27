@@ -716,6 +716,9 @@ d::MessageReceived normalize_native_message(
 namespace {
 class Binding final : public core::PlatformAdapter {
 public:
+  [[nodiscard]] auto supports_topics() const noexcept -> bool override {
+    return true;
+  }
   d::Platform platform() const override { return d::Platform::Telegram; }
   d::MessageReceived normalize_message(
       const d::BotInstallationRef &i, const common::MessageEvent &e,

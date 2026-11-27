@@ -5,9 +5,11 @@
 #include <boost/asio.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/websocket.hpp>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace obcx::network {
@@ -16,6 +18,16 @@ namespace asio = boost::asio;
 namespace beast = boost::beast;
 namespace websocket = beast::websocket;
 using tcp = asio::ip::tcp;
+
+struct WebsocketConnectOptions {
+  std::string host;
+  std::string port;
+  std::string target;
+  bool use_tls;
+  std::chrono::milliseconds connect_timeout;
+  std::optional<std::string> access_token;
+  std::size_t maximum_message_bytes;
+};
 
 /**
  * @brief 现代化WebSocket客户端
@@ -37,6 +49,10 @@ public:
   // establishment notification, before_read creates one nonempty handler
   // immediately before each async_read; that handler stays fixed across the
   // await. Capturing policy/authority belongs to the caller, not this client.
+  // Run and close must use the same serialized executor on the owning context.
+  auto run(WebsocketConnectOptions options, MessageHandler on_connection,
+           MessageHandlerFactory before_read) -> asio::awaitable<void>;
+
   auto run(std::string host, std::string port, std::string access_token,
            MessageHandler on_connection, MessageHandlerFactory before_read)
       -> asio::awaitable<void>;
@@ -52,29 +68,30 @@ public:
    */
   auto close() -> asio::awaitable<void>;
 
+  // Terminal, immediate cancellation for a failed session. Like close(),
+  // call on the same serialized executor as run().
+  void abort();
+
   /**
    * @brief 获取执行器
    */
-  auto get_executor() -> websocket::stream<beast::tcp_stream>::executor_type {
-    return ws_.get_executor();
-  }
+  auto get_executor() -> asio::any_io_executor { return executor_; }
 
 private:
   /**
    * @brief 启动写入器协程
    */
-  void start_writer();
+  struct Transport;
+  void start_writer(std::shared_ptr<Transport> transport);
 
   /**
    * @brief 停止写入器协程
    */
   void stop_writer();
 
-  websocket::stream<beast::tcp_stream> ws_;
-  std::string host_;
-  std::string access_token_;
-  MessageHandler on_message_;
-  beast::flat_buffer buffer_;
+  asio::any_io_executor executor_;
+  std::shared_ptr<Transport> transport_;
+  bool close_requested_ = false;
 
   std::mutex write_queue_mutex_;
   std::shared_ptr<detail::WebsocketWriteQueue> write_queue_;

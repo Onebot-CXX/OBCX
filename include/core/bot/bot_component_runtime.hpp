@@ -109,6 +109,8 @@ public:
 
   void add_component(std::unique_ptr<BotComponent> component);
   void assemble();
+  // Bind components without starting transports or accepting operations.
+  void prepare();
   void start();
   // Request component cancellation without halting the executor. Join every
   // run() thread before destruction so admitted completions can drain.
@@ -143,6 +145,7 @@ public:
   }
 
 private:
+  void prepare_locked();
   void rollback() noexcept;
 
   // Declared first so executor-dependent components and capabilities are

@@ -66,7 +66,7 @@ private:
 using SurfaceId = detail::StableBotId<detail::SurfaceIdTag>;
 using ActionId = detail::StableBotId<detail::ActionIdTag>;
 
-enum class Platform : std::uint8_t { OneBot11 = 1, Telegram = 2 };
+enum class Platform : std::uint8_t { OneBot11 = 1, Telegram = 2, Satori = 3 };
 
 // Registered TOML surface names stay at the configuration boundary.
 inline auto platform_from_surface(const SurfaceId &surface) -> Platform {
@@ -74,16 +74,21 @@ inline auto platform_from_surface(const SurfaceId &surface) -> Platform {
     return Platform::OneBot11;
   if (surface.value() == "telegram.bot_api")
     return Platform::Telegram;
+  if (surface.value() == "satori.v1")
+    return Platform::Satori;
   throw std::invalid_argument("unsupported bot surface");
 }
 inline auto surface_for_platform(Platform platform) -> const SurfaceId & {
   static const SurfaceId onebot{"onebot11.qq"};
   static const SurfaceId telegram{"telegram.bot_api"};
+  static const SurfaceId satori{"satori.v1"};
   switch (platform) {
   case Platform::OneBot11:
     return onebot;
   case Platform::Telegram:
     return telegram;
+  case Platform::Satori:
+    return satori;
   }
   throw std::invalid_argument("unsupported bot platform");
 }
@@ -107,6 +112,11 @@ inline void validate_canonical_username(Platform platform,
              username.find_first_not_of(
                  "abcdefghijklmnopqrstuvwxyz0123456789_") ==
                  std::string_view::npos) {
+    return;
+  }
+  if (platform == Platform::Satori) {
+    validate_identifier(username, "Satori username", 1024);
+    validate_utf8(username);
     return;
   }
   throw std::invalid_argument("noncanonical bot username");

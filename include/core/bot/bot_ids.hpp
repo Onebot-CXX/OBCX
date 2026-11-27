@@ -79,10 +79,51 @@ struct TelegramMessageId {
   auto operator<=>(const TelegramMessageId &) const = default;
 };
 
+namespace detail {
+inline void validate_native_identifier(std::string_view value,
+                                       std::string_view field,
+                                       std::size_t maximum) {
+  validate_identifier(value, field, maximum);
+  validate_utf8(value);
+}
+} // namespace detail
+
+struct SatoriConversationId {
+  enum class Kind : std::uint8_t { Direct = 1, Channel = 2 };
+  Kind kind;
+  std::string channel_id;
+  std::optional<std::string> guild_id;
+  void validate() const {
+    if ((kind != Kind::Direct && kind != Kind::Channel) ||
+        (kind == Kind::Direct && guild_id))
+      throw std::invalid_argument("invalid Satori conversation ID");
+    detail::validate_native_identifier(channel_id, "Satori channel ID", 1024);
+    if (guild_id)
+      detail::validate_native_identifier(*guild_id, "Satori guild ID", 1024);
+  }
+  auto operator<=>(const SatoriConversationId &) const = default;
+};
+struct SatoriUserId {
+  std::string id;
+  void validate() const {
+    detail::validate_native_identifier(id, "Satori user ID", 1024);
+  }
+  auto operator<=>(const SatoriUserId &) const = default;
+};
+struct SatoriMessageId {
+  std::string id;
+  void validate() const {
+    detail::validate_native_identifier(id, "Satori message ID", 1024);
+  }
+  auto operator<=>(const SatoriMessageId &) const = default;
+};
+
 using ConversationId =
-    std::variant<OneBotConversationId, TelegramConversationId>;
-using UserId = std::variant<OneBotUserId, TelegramUserId>;
-using MessageId = std::variant<OneBotMessageId, TelegramMessageId>;
+    std::variant<OneBotConversationId, TelegramConversationId,
+                 SatoriConversationId>;
+using UserId = std::variant<OneBotUserId, TelegramUserId, SatoriUserId>;
+using MessageId =
+    std::variant<OneBotMessageId, TelegramMessageId, SatoriMessageId>;
 
 enum class OneBotAttachmentKind : std::uint8_t {
   Image = 1,
@@ -116,12 +157,6 @@ struct OneBotReceivedReceiptId {
 };
 
 namespace detail {
-inline void validate_native_identifier(std::string_view value,
-                                       std::string_view field,
-                                       std::size_t maximum) {
-  validate_identifier(value, field, maximum);
-  validate_utf8(value);
-}
 
 inline void validate_onebot_locator(OneBotAttachmentKind kind,
                                     std::string_view locator) {
@@ -226,7 +261,19 @@ struct TelegramMediaId {
   }
   auto operator<=>(const TelegramMediaId &) const = default;
 };
-using MediaId = std::variant<OneBotMediaId, TelegramMediaId>;
+struct SatoriMediaId {
+  enum class Kind : std::uint8_t { Image = 1, Audio = 2, Video = 3, File = 4 };
+  Kind kind;
+  std::array<std::uint8_t, 16> store_uuid;
+  std::uint64_t sequence;
+  std::array<std::uint8_t, 16> nonce_uuid;
+  void validate() const {
+    if (kind < Kind::Image || kind > Kind::File || sequence == 0)
+      throw std::invalid_argument("invalid Satori media receipt ID");
+  }
+  auto operator<=>(const SatoriMediaId &) const = default;
+};
+using MediaId = std::variant<OneBotMediaId, TelegramMediaId, SatoriMediaId>;
 
 struct TelegramFileUniqueId {
   std::string id;
@@ -243,6 +290,12 @@ struct TelegramAlbumId {
 using MediaIdentityId = std::variant<TelegramFileUniqueId>;
 using MediaGroupId = std::variant<TelegramAlbumId>;
 
+OBCX_BOT_FIELDS(SatoriConversationId, OBCX_BOT_FIELD(kind),
+                OBCX_BOT_FIELD(channel_id), OBCX_BOT_FIELD(guild_id));
+OBCX_BOT_FIELDS(SatoriUserId, OBCX_BOT_FIELD(id));
+OBCX_BOT_FIELDS(SatoriMessageId, OBCX_BOT_FIELD(id));
+OBCX_BOT_FIELDS(SatoriMediaId, OBCX_BOT_FIELD(kind), OBCX_BOT_FIELD(store_uuid),
+                OBCX_BOT_FIELD(sequence), OBCX_BOT_FIELD(nonce_uuid));
 OBCX_BOT_FIELDS(OneBotConversationId, OBCX_BOT_FIELD(kind), OBCX_BOT_FIELD(id));
 OBCX_BOT_FIELDS(OneBotUserId, OBCX_BOT_FIELD(id));
 OBCX_BOT_FIELDS(OneBotMessageId, OBCX_BOT_FIELD(id));
@@ -279,8 +332,17 @@ template <BotId Id> void validate_scoped_id(Platform platform, const Id &id) {
     if constexpr (std::same_as<Id, MediaIdentityId> ||
                   std::same_as<Id, MediaGroupId>)
       return value == Platform::Telegram ? 0U : std::variant_npos;
-    else
-      return value == Platform::OneBot11 ? 0U : 1U;
+    else {
+      switch (value) {
+      case Platform::OneBot11:
+        return 0U;
+      case Platform::Telegram:
+        return 1U;
+      case Platform::Satori:
+        return 2U;
+      }
+      return std::variant_npos;
+    }
   }(platform);
   if (id.valueless_by_exception() || id.index() != expected)
     throw std::invalid_argument("ID does not match installation platform");

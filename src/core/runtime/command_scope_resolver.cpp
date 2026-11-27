@@ -1,4 +1,5 @@
 #include "core/runtime/command_scope_resolver.hpp"
+#include "core/bot/platform_adapter.hpp"
 #include "core/runtime/process_configuration.hpp"
 
 #include <stdexcept>
@@ -65,6 +66,12 @@ auto CommandScopeResolver::resolve_group(const GroupScope &scope) const
       throw std::invalid_argument("invalid command group selector");
     const auto installation = core::configured_installation(
         *impl_->snapshot, scope.platform, scope.bot);
+    const auto adapter = core::ProcessConfigAccess::catalog(*impl_->snapshot)
+                             ->platform_adapter(bot::surface_for_platform(
+                                 installation.platform));
+    if (!adapter ||
+        (scope.topic != TopicSelection::None && !adapter->supports_topics()))
+      throw std::invalid_argument("command platform does not support topics");
     const auto conversation = impl_->conversations->resolve(
         installation, {bot::ConfiguredConversationKind::Group, scope.group_id,
                        scope.topic_id});

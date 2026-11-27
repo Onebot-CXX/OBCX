@@ -5,6 +5,9 @@
 namespace obcx::onebot11::bot {
 class QqPlatformAdapter final : public core::PlatformAdapter {
 public:
+  [[nodiscard]] auto supports_topics() const noexcept -> bool override {
+    return false;
+  }
   auto platform() const -> obcx::bot::Platform override {
     return obcx::bot::Platform::OneBot11;
   }

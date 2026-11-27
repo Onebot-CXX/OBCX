@@ -65,7 +65,7 @@ TOOLCHAIN = {"cpp_standard": {"type": "integer", "enum": [20, 23, 26]},
              "pic": {"type": "boolean", "const": True}}
 
 
-ACTOR_ABI_GENERATION = 3
+ACTOR_ABI_GENERATION = 4
 
 
 def package_branch(kind: str) -> dict:

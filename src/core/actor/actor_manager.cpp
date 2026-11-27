@@ -1157,7 +1157,7 @@ auto ActorManager::discover_actor_library(const std::string &actor_path)
     close_with_error("actor ABI generation query threw an exception");
     return nullptr;
   }
-  if (abi_generation != OBCX_ACTOR_ABI_GENERATION_V3) {
+  if (abi_generation != OBCX_ACTOR_ABI_GENERATION_V4) {
     close_with_error(
         std::format("unsupported actor ABI generation {}", abi_generation));
     return nullptr;
