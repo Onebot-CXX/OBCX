@@ -16,7 +16,7 @@ namespace {
 using Json = common::json;
 // Classify only top-level response discriminators without building a DOM or
 // applying event bounds to API replies. Strict event preflight follows for all
-// other frames; array entries never turn a poll batch into an API response.
+// other frames; array entries never turn a batch into an API response.
 class EventTrafficClassifier final : public nlohmann::json_sax<Json> {
 public:
   auto null() -> bool override { return true; }
@@ -347,16 +347,19 @@ void StandardEventAccess::validate(const EventActionHandle &h) {
     throw std::invalid_argument("event action origin is unavailable");
 }
 auto StandardEventAccess::receive(StandardEventCapabilityV1 &cap,
-                                  std::string_view wire) -> EventIngressFrame {
+                                  std::string_view wire, EventIngressMode mode)
+    -> EventIngressFrame {
   try {
-    if (wire.find('\0') != std::string_view::npos)
-      return {EventIngressDisposition::Rejected, nullptr};
-    EventTrafficClassifier classifier;
-    if (!Json::sax_parse(wire.begin(), wire.end(), &classifier,
-                         Json::input_format_t::json, true, false))
-      return {EventIngressDisposition::Rejected, nullptr};
-    if (classifier.api_only())
-      return {EventIngressDisposition::ApiOnly, nullptr};
+    if (mode == EventIngressMode::EventOrApi) {
+      if (wire.find('\0') != std::string_view::npos)
+        return {EventIngressDisposition::Rejected, nullptr};
+      EventTrafficClassifier classifier;
+      if (!Json::sax_parse(wire.begin(), wire.end(), &classifier,
+                           Json::input_format_t::json, true, false))
+        return {EventIngressDisposition::Rejected, nullptr};
+      if (classifier.api_only())
+        return {EventIngressDisposition::ApiOnly, nullptr};
+    }
     auto s = cap.state_;
     std::optional<ValueLimits> limits;
     {
@@ -368,8 +371,12 @@ auto StandardEventAccess::receive(StandardEventCapabilityV1 &cap,
       limits = s->limits;
     }
     auto frame = parse_standard_event_frame(wire, *limits);
-    if (!frame.is_object() && !frame.is_array())
+    if (mode == EventIngressMode::EventOnly) {
+      if (!event_candidate(frame))
+        return {EventIngressDisposition::Rejected, nullptr};
+    } else if (!frame.is_object() && !frame.is_array()) {
       return {EventIngressDisposition::Rejected, nullptr};
+    }
     return {EventIngressDisposition::EventCompatible, std::move(frame)};
   } catch (...) {
     return {EventIngressDisposition::Rejected, nullptr};

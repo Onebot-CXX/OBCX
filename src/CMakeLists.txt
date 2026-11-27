@@ -14,6 +14,7 @@ set(OBCX_GENERIC_RUNTIME_SOURCES
     network/http_client.cpp
     network/image_fetch.cpp
     network/websocket_client.cpp
+    network/websocket_server_session.cpp
     network/websocket_write_queue.cpp
     network/proxy_http_client.cpp
     core/actor/actor_manager.cpp

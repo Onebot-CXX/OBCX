@@ -192,18 +192,25 @@ Nix 负责提供并锁定开发依赖，不会自动放宽 actor 的版本要求
 运行时配置包括 bot installation、actor runtime、command route、数据库、actor 与
 pipeline。Bot 配置使用关闭的 typed schema；每个表键就是 ingress 与 operation
 routing 使用的精确
-installation id。当前只接受 `onebot11.qq + websocket`、`onebot11.qq + http` 和
-`telegram.bot_api + http`。缺失、未知或不支持的 `surface`/`transport` 组合直接
-报错，不存在 provider 或 transport 回退。
+installation id。QQ（`onebot11.qq`）支持 `websocket`（正向）、`reverse_websocket`
+（反向）和 `http`；Telegram（`telegram.bot_api`）只支持 `http`。缺失、未知或不支持的
+`surface`/`transport` 组合直接报错，不存在 provider 或 transport 回退。
 
 配置文件不保存任何密钥值。`global.secrets_file`（必填，相对路径以配置文件所在目录
 为基准）指向一个只含顶层 `名称 = "值"` 的 TOML 文件；该文件必须是普通文件且不能
 被 group/others 访问（`chmod 600`），每次加载和 `reload` 都会重新读取。密钥字段
-（bot 的 `access_token`、`proxy_password`，以及 actor 自己声明的密钥字段如
+（bot 的 `access_token`、`proxy_password`、`event_secret`，以及 actor 自己声明的密钥字段如
 chat_llm 的 `api_key`）只接受 `{ secret = "名称" }` 引用，直接写字符串会被拒绝。
 Actor 只能解析在 `actors.<name>.secrets` 中授权的名称，引用未授权或不存在的名称
 在加载时报错；诊断只给出配置路径和名称，不输出值。值可以是空字符串，是否允许为空
 由引用它的字段决定（例如 QQ `access_token` 允许为空，Telegram 不允许）。
+
+QQ 使用 `transport = "http"` 时，OneBot 实现需向 OBCX 的事件监听地址发送 HTTP POST。
+请删除旧的 `poll_interval_ms`，并在 bot 的 `connection` 中指定 `event_listen_host`
+（不含作用域的 IP 字面量）、`event_listen_port`、`event_path`、`event_secret` 和
+`event_read_timeout_ms`。`event_path` 最多 8192 字节，上报请求的路径部分必须与其匹配。启用签名校验时，
+`event_secret` 引用的值必须与 OneBot 实现的上报密钥一致，上报应包含
+`X-Signature: sha1=<hex>`；显式引用空字符串会关闭签名校验。
 
 ```toml
 # secrets.toml（chmod 600，不要提交）
@@ -348,6 +355,71 @@ drain_timeout_ms = 5000 # 100..300000
 成功但业务行为错误，恢复上一组不可变 actor 产物及其匹配配置后再次执行
 `reload`。完整错误码与回滚流程见
 [Actor operations](docs/architecture/actor-runtime-v2-operations.md)。
+
+### OneBot11 反向 WebSocket 示例
+
+使用 `transport = "reverse_websocket"` 时，由 OBCX 监听。将 OneBot 实现的通用
+（Universal）反向 WebSocket URL 设为 `ws://127.0.0.1:5701/onebot`（以下示例地址）。
+同一条连接上报事件并收发 action；新通过认证的连接会替换旧连接。不要配置独立的
+API 或 Event 连接：`X-Client-Role` 必须是 `Universal` 或不发送该 header。
+
+连接表中的七个键都必须填写，没有默认值。`listen_host` 必须是不含作用域的 IP 字面量，
+`listen_port` 的范围为 1–65535；请求路径必须与 `path` 完全匹配。`path` 以 `/` 开头，
+不能包含空白、控制字符、`?` 或 `#`。两个超时使用正整数毫秒（最多 300000），
+`self_identity_refresh_interval_ms` 也必须显式提供正整数毫秒值。
+
+OneBot 实现通过 `Authorization: Bearer <token>` 发送与 `access_token` 引用相同的值；
+未发送该 header 时，也可通过 `access_token` 查询参数发送。显式引用空字符串会关闭认证；
+**不要在非 loopback 地址上使用空 token**，否则能访问监听端口的客户端就能替换现有连接。
+监听器不提供 TLS，请只在受信任网络中使用，或通过可信的 TLS 代理接入。
+
+以下是独立示例，不需要 actor 或数据库配置。把第一段保存为同目录的 `secrets.toml`，
+替换占位 token，并运行 `chmod 600 secrets.toml`。
+
+```toml
+qq_reverse_token = "replace-with-a-long-random-token"
+```
+
+将下面保存为 `reverse-websocket.toml`：
+
+```toml
+[global]
+secrets_file = "secrets.toml"
+
+[bots.qq_bot]
+enabled = true
+surface = "onebot11.qq"
+transport = "reverse_websocket"
+
+[bots.qq_bot.connection]
+listen_host = "127.0.0.1"
+listen_port = 5701
+path = "/onebot"
+access_token = { secret = "qq_reverse_token" }
+handshake_timeout_ms = 5000
+action_timeout_ms = 30000
+self_identity_refresh_interval_ms = 300000
+
+[actor_runtime.scheduler]
+policy = "stealing"
+workers = 0
+blocking_workers = 0
+slow_resume_warning_ms = 10
+
+[actor_runtime.routing]
+hop_limit = 32
+
+[actor_runtime.reload]
+drain_timeout_ms = 5000
+```
+
+```bash
+./build/actor-dev/src/app/obcx --validate-config reverse-websocket.toml
+./build/actor-dev/src/app/obcx --no-tui reverse-websocket.toml
+```
+
+校验不会绑定端口。启动后，监听器会等待 OneBot 实现连接。如果要恢复正向模式，
+请将 `transport` 改回 `websocket`，并恢复原来的 `connection` 表。
 
 ### 交互 TUI：选区复制与退出
 

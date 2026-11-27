@@ -48,8 +48,8 @@ API or a binary-compatible representation; use the matching schema-3 SDK/core.
 ## Refresh configuration
 
 The operator explicitly approved **300000ms (five minutes)** as the default for
-this option only. Each QQ WebSocket/HTTP or Telegram HTTP installation can override
-it in its existing connection table:
+this option only, for QQ forward WebSocket and HTTP and Telegram HTTP. QQ reverse
+WebSocket installations must specify it explicitly in their connection table:
 
 ```toml
 # Add this key to the installation's existing [bots.<id>.connection] table.
@@ -58,8 +58,8 @@ self_identity_refresh_interval_ms = 600000
 
 The override is a positive integer in milliseconds, bounded by the representable
 steady-clock timer range. Unlike action timeouts, it can exceed 300000ms. Zero,
-negative values, floats, strings and booleans are invalid. Omission selects the
-approved five-minute interval. No other configuration default is introduced.
+negative values, floats, strings and booleans are invalid. Where omission is
+allowed, it selects the approved five-minute interval.
 
 Connection configuration is part of the existing process fingerprint. Changing
 this interval requires the normal explicit core configuration/restart procedure;

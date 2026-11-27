@@ -14,7 +14,11 @@ auto ProtocolAdapter::parse_event(std::string_view json_str)
     OBCX_WARN("OneBot event ignored: malformed JSON");
     return std::nullopt;
   }
+  return convert_event(j);
+}
 
+auto ProtocolAdapter::convert_event(const common::json &j)
+    -> std::optional<common::Event> {
   auto post_type = common::JsonUtils::get_value<std::string>(j, "post_type");
   if (post_type.empty()) {
     return std::nullopt;

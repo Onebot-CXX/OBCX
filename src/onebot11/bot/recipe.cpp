@@ -50,6 +50,15 @@ auto onebot_websocket_recipe() -> core::BotRecipeDescription {
   };
 }
 
+auto onebot_reverse_websocket_recipe() -> core::BotRecipeDescription {
+  auto recipe = onebot_websocket_recipe();
+  recipe.recipe_id = "onebot11.qq.reverse_websocket";
+  recipe.transport = "reverse_websocket";
+  recipe.components[1].id =
+      core::ComponentId{"onebot11.transport.reverse-websocket"};
+  return recipe;
+}
+
 auto onebot_http_recipe() -> core::BotRecipeDescription {
   auto recipe = onebot_websocket_recipe();
   recipe.recipe_id = "onebot11.qq.http";
@@ -115,6 +124,20 @@ void register_recipes(core::BotPlatformCatalog &catalog) {
              auto typed = configuration::parse_websocket(connection, path);
              return make_plan<core::OneBot11WebSocketTransportComponent>(
                  input, std::move(typed), onebot_websocket_recipe(),
+                 core::configuration_digest(connection), binding);
+           },
+       .platform_adapter = binding});
+  catalog.register_recipe(
+      {.surface = surface,
+       .transport = "reverse_websocket",
+       .ingress_platform = "qq",
+       .parse =
+           [binding](const core::BotInstallationInput &input,
+                     const toml::table &connection, std::string_view path) {
+             auto typed =
+                 configuration::parse_reverse_websocket(connection, path);
+             return make_plan<core::OneBot11ReverseWebSocketTransportComponent>(
+                 input, std::move(typed), onebot_reverse_websocket_recipe(),
                  core::configuration_digest(connection), binding);
            },
        .platform_adapter = binding});

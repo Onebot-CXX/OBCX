@@ -40,7 +40,9 @@ inline void validate_event_identities(const common::json &document) {
   }
   if (document.contains("sender") && document.at("sender").is_object()) {
     const auto &sender = document.at("sender");
-    if (sender.contains("user_id") && !numeric_identity(sender, "user_id"))
+    const auto id = sender.find("user_id");
+    if (id != sender.end() && !id->is_null() &&
+        !numeric_identity(sender, "user_id"))
       throw std::invalid_argument(
           "QQ sender has a noncanonical numeric identity");
   }

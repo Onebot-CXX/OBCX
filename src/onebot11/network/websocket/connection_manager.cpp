@@ -3,6 +3,8 @@
 #include "common/failure_streak.hpp"
 #include "common/json_utils.hpp"
 #include "common/logger.hpp"
+#include "network/websocket_client.hpp"
+#include "network/websocket_server_session.hpp"
 #include "standard_ws_wire.hpp"
 
 #include <boost/asio/bind_cancellation_slot.hpp>
@@ -11,6 +13,7 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/this_coro.hpp>
+#include <unordered_set>
 #include <utility>
 
 namespace obcx::network {
@@ -41,6 +44,148 @@ struct WebSocketConnectionManager::ConnectionState
         requests(std::make_shared<detail::ActionRequestTracker>(
             ioc.get_executor(), std::move(factory))) {}
 
+  struct Listener {
+    Listener(asio::any_io_executor executor, ListenerConfig settings)
+        : config(std::move(settings)), acceptor(executor),
+          retry_timer(executor) {
+      try {
+        const tcp::endpoint endpoint(asio::ip::make_address(config.host),
+                                     config.port);
+        acceptor.open(endpoint.protocol());
+        acceptor.set_option(tcp::acceptor::reuse_address(true));
+        acceptor.bind(endpoint);
+        acceptor.listen(asio::socket_base::max_listen_connections);
+      } catch (const beast::system_error &error) {
+        throw std::runtime_error(fmt::format(
+            "Could not listen for OneBot WebSocket connections on {}:{}: {}",
+            config.host, config.port, error.code().message()));
+      }
+    }
+
+    static void accept_next(std::shared_ptr<Listener> self,
+                            std::shared_ptr<ConnectionState> state) {
+      // Also serializes initiation with synchronous acceptor close on stop.
+      std::lock_guard lock(state->mutex);
+      self->accept_or_retry_pending = false;
+      if (state->listener != self) {
+        self->finish_if_drained();
+        return;
+      }
+      self->acceptor.async_accept(
+          [self, state](beast::error_code error, tcp::socket socket) {
+            self->accept_or_retry_pending = false;
+            std::lock_guard lock(state->mutex);
+            if (state->listener != self) {
+              beast::error_code ignored;
+              socket.close(ignored);
+              self->finish_if_drained();
+              return;
+            }
+            if (error) {
+              OBCX_WARN("OneBot WebSocket accept failed: {}", error.message());
+              self->retry_timer.expires_after(std::chrono::seconds(1));
+              self->retry_timer.async_wait([self, state](beast::error_code ec) {
+                self->accept_or_retry_pending = false;
+                if (!ec)
+                  accept_next(self, state);
+                else
+                  self->finish_if_drained();
+              });
+              self->accept_or_retry_pending = true;
+              return;
+            }
+            auto session =
+                std::make_shared<WebsocketServerSession>(std::move(socket));
+            self->sessions.insert(session);
+            asio::co_spawn(state->strand, serve(self, state, session),
+                           [self, session](std::exception_ptr failure) {
+                             session->stop();
+                             self->sessions.erase(session);
+                             if (failure)
+                               OBCX_WARN("OneBot WebSocket session failed");
+                             self->finish_if_drained();
+                           });
+            accept_next(self, state);
+          });
+      self->accept_or_retry_pending = true;
+    }
+
+    static auto serve(std::shared_ptr<Listener> listener,
+                      std::shared_ptr<ConnectionState> state,
+                      std::shared_ptr<WebsocketServerSession> session)
+        -> asio::awaitable<void> {
+      const auto &config = listener->config;
+      if (!co_await session->accept(config.path, config.access_token,
+                                    config.handshake_timeout))
+        co_return;
+
+      std::optional<std::uint64_t> read_epoch;
+      beast::error_code error;
+      try {
+        {
+          std::lock_guard lock(state->mutex);
+          if (state->listener != listener)
+            co_return;
+          read_epoch = ++state->epoch;
+          if (auto previous = std::exchange(state->client, nullptr)) {
+            state->requests->fail_all(std::make_exception_ptr(
+                boost::system::system_error{asio::error::connection_reset}));
+            // Only server sessions can be published while listening.
+            static_cast<WebsocketServerSession &>(*previous).stop();
+          }
+          state->client = session;
+          // Re-publish connection establishment on replacement so the
+          // identity cache discards the retired peer's identity and refreshes.
+          state->connected = false;
+          state->on_connection(*read_epoch, {});
+        }
+        WebsocketPeer::MessageHandlerFactory before_read =
+            [&state, epoch = *read_epoch] {
+              return state->make_read_handler(epoch);
+            };
+        error = co_await session->run(std::move(before_read));
+      } catch (...) {
+        error = asio::error::fault;
+      }
+      if (read_epoch)
+        state->on_connection(*read_epoch, error);
+    }
+
+    static auto stop(std::shared_ptr<Listener> self)
+        -> std::shared_future<void> {
+      // The caller holds ConnectionState::mutex. Release the address even if
+      // the io_context is not running yet, then drain sessions on the strand.
+      beast::error_code ignored;
+      self->acceptor.close(ignored);
+      auto completion = self->drained.get_future().share();
+      asio::dispatch(self->retry_timer.get_executor(), [self] {
+        self->retry_timer.cancel();
+        for (const auto &session : self->sessions)
+          session->stop();
+        self->stopping = true;
+        self->finish_if_drained();
+      });
+      return completion;
+    }
+
+    void finish_if_drained() {
+      if (stopping && !accept_or_retry_pending && sessions.empty()) {
+        stopping = false;
+        drained.set_value();
+      }
+    }
+
+    const ListenerConfig config;
+    tcp::acceptor acceptor;
+    asio::steady_timer retry_timer;
+    // Accessed only on the listener strand. Includes retired peers until
+    // their read and write loops have both unwound.
+    std::unordered_set<std::shared_ptr<WebsocketServerSession>> sessions;
+    std::promise<void> drained;
+    bool stopping{};
+    bool accept_or_retry_pending{true}; // Includes the posted first accept.
+  };
+
   void connect(const common::ConnectionConfig &config) {
     std::lock_guard lock(mutex);
     if (retired || running) {
@@ -52,30 +197,52 @@ struct WebSocketConnectionManager::ConnectionState
     host = config.host;
     port = config.port;
     access_token = config.access_token;
+    listener_shutdown = {};
     running = true;
     do_connect(epoch);
   }
-  static auto close_client(std::shared_ptr<WebsocketClient> client)
+  void listen(ListenerConfig config) {
+    std::lock_guard lock(mutex);
+    if (retired || running) {
+      OBCX_WARN("OneBot WebSocket listen on {}:{} ignored: already {}",
+                config.host, config.port, retired ? "shut down" : "running");
+      return;
+    }
+    auto next = std::make_shared<Listener>(strand, std::move(config));
+    host = next->config.host;
+    port = next->config.port;
+    action_timeout = next->config.action_timeout;
+    asio::post(strand, [self = shared_from_this(), next] {
+      Listener::accept_next(next, self);
+    });
+    listener = std::move(next);
+    listener_shutdown = {};
+    running = true;
+    OBCX_INFO("OneBot WebSocket listener started on {}:{}", host, port);
+  }
+  static auto close_client(std::shared_ptr<WebsocketPeer> client)
       -> asio::awaitable<void> {
     co_await client->close();
   }
-  void shutdown(bool destroying) {
-    std::shared_ptr<WebsocketClient> old_client;
-    std::uint64_t stopped_epoch;
-    {
-      std::lock_guard lock(mutex);
-      stopped_epoch = ++epoch;
-      running = false;
-      const bool was_connected = std::exchange(connected, false);
-      old_client = std::exchange(client, nullptr);
-      if (destroying) {
-        retired = true;
-        event_callback = {};
-        origin_capture = {};
-        connection_callback = {};
-        adapter = nullptr;
-      }
-      // Invalidation is synchronous, before any external callback can throw.
+  auto shutdown(bool destroying) -> std::shared_future<void> {
+    std::lock_guard lock(mutex);
+    const auto stopped_epoch = ++epoch;
+    running = false;
+    const bool was_connected = std::exchange(connected, false);
+    auto old_client = std::exchange(client, nullptr);
+    if (destroying) {
+      retired = true;
+      event_callback = {};
+      origin_capture = {};
+      connection_callback = {};
+      adapter = nullptr;
+    }
+    // Invalidation is synchronous, before any external callback can throw.
+    if (auto old_listener = std::exchange(listener, nullptr)) {
+      listener_shutdown = Listener::stop(std::move(old_listener));
+      requests->fail_all(std::make_exception_ptr(
+          boost::system::system_error{asio::error::operation_aborted}));
+    } else {
       requests->cancel_all();
       asio::post(strand,
                  [self = shared_from_this(), old_client, stopped_epoch] {
@@ -88,9 +255,11 @@ struct WebSocketConnectionManager::ConnectionState
                      asio::co_spawn(self->strand, close_client(old_client),
                                     asio::detached);
                  });
-      if (was_connected && connection_callback)
-        connection_callback(false);
     }
+    auto completion = listener_shutdown;
+    if (was_connected && connection_callback)
+      connection_callback(false);
+    return completion;
   }
   static auto run_client(std::shared_ptr<ConnectionState> self,
                          std::shared_ptr<WebsocketClient> client,
@@ -104,7 +273,7 @@ struct WebSocketConnectionManager::ConnectionState
           if (auto owner = weak.lock())
             owner->on_connection(epoch, error);
         },
-        [weak, epoch]() -> WebsocketClient::MessageHandler {
+        [weak, epoch]() -> WebsocketPeer::MessageHandler {
           if (auto owner = weak.lock())
             return owner->make_read_handler(epoch);
           return [](const beast::error_code &, const std::string &) {};
@@ -132,13 +301,16 @@ struct WebSocketConnectionManager::ConnectionState
     if (error) {
       ++epoch;
       connected = false;
+      if (listener)
+        client.reset();
       if (failures.fail(error.message()))
-        OBCX_WARN("OneBot WebSocket {}:{} disconnected: {}; reconnecting "
-                  "every 5s",
-                  host, port, error.message());
+        OBCX_WARN("OneBot WebSocket {}:{} disconnected: {}; {}", host, port,
+                  error.message(),
+                  listener ? "waiting for a peer" : "reconnecting every 5s");
       requests->fail_all(
           std::make_exception_ptr(boost::system::system_error{error}));
-      schedule_reconnect();
+      if (!listener)
+        schedule_reconnect();
       if (connection_callback)
         connection_callback(false);
       return;
@@ -155,7 +327,7 @@ struct WebSocketConnectionManager::ConnectionState
       connection_callback(true);
   }
   auto make_read_handler(std::uint64_t read_epoch)
-      -> WebsocketClient::MessageHandler {
+      -> WebsocketPeer::MessageHandler {
     std::lock_guard lock(mutex);
     std::optional<core::SelfIdentityOrigin> origin;
     if (!retired && running && connected && epoch == read_epoch &&
@@ -240,7 +412,8 @@ struct WebSocketConnectionManager::ConnectionState
                           std::string payload, std::uint64_t echo,
                           std::optional<std::uint64_t> expected_epoch)
       -> asio::awaitable<std::string> {
-    std::shared_ptr<WebsocketClient> client;
+    std::shared_ptr<WebsocketPeer> client;
+    std::shared_ptr<detail::PendingAction> request;
     std::uint64_t epoch;
     std::chrono::milliseconds timeout;
     {
@@ -251,8 +424,8 @@ struct WebSocketConnectionManager::ConnectionState
       client = self->client;
       epoch = self->epoch;
       timeout = self->action_timeout;
+      request = self->requests->start(echo, timeout);
     }
-    auto request = self->requests->start(echo, timeout);
     const auto action = action_name(payload);
     try {
       co_await asio::co_spawn(
@@ -319,8 +492,10 @@ struct WebSocketConnectionManager::ConnectionState
   std::recursive_mutex mutex;
   asio::strand<asio::io_context::executor_type> strand;
   asio::steady_timer reconnect_timer;
+  std::shared_ptr<Listener> listener;
+  std::shared_future<void> listener_shutdown;
   std::shared_ptr<detail::ActionRequestTracker> requests;
-  std::shared_ptr<WebsocketClient> client;
+  std::shared_ptr<WebsocketPeer> client;
   EventCallback event_callback;
   std::shared_ptr<st::StandardEventCapabilityV1> standard_events;
   onebot11::OriginCapture origin_capture;
@@ -438,21 +613,26 @@ struct WebSocketConnectionManager::StandardRequest
         asio::disable_cancellation{});
     if (self->call->terminal())
       co_return;
-    if (!self->with_authority([] {})) {
-      self->fail(FailureKind::ConnectionRetired,
-                 asio::error::operation_aborted);
-      co_return;
-    }
-    if (std::chrono::steady_clock::now() >= self->call->deadline()) {
-      self->fail(FailureKind::DeadlineExceeded, asio::error::timed_out);
-      co_return;
-    }
     std::shared_ptr<detail::StandardPendingAction> request;
     bool started = false;
     std::exception_ptr failure;
     try {
-      self->connection->requests->start_standard(
-          self->echo, self->epoch, self->client, self->call, request);
+      {
+        // A stop from outside this strand must either see the registered
+        // action or prevent it from registering on the retired connection.
+        std::lock_guard lock(self->connection->mutex);
+        if (!self->with_authority([] {})) {
+          self->fail(FailureKind::ConnectionRetired,
+                     asio::error::operation_aborted);
+          co_return;
+        }
+        if (std::chrono::steady_clock::now() >= self->call->deadline()) {
+          self->fail(FailureKind::DeadlineExceeded, asio::error::timed_out);
+          co_return;
+        }
+        self->connection->requests->start_standard(
+            self->echo, self->epoch, self->client, self->call, request);
+      }
       {
         std::lock_guard lock(self->registration_mutex);
         self->pending = request;
@@ -538,7 +718,7 @@ struct WebSocketConnectionManager::StandardRequest
   std::shared_ptr<core::SelfIdentityCache> identity;
   core::SelfIdentityOrigin origin;
   const std::uint64_t echo;
-  std::shared_ptr<WebsocketClient> client;
+  std::shared_ptr<WebsocketPeer> client;
   std::uint64_t epoch{};
   std::string payload;
   std::mutex registration_mutex;
@@ -612,7 +792,7 @@ WebSocketConnectionManager::WebSocketConnectionManager(
                                                     std::move(factory))) {}
 WebSocketConnectionManager::~WebSocketConnectionManager() {
   try {
-    connection_->shutdown(true);
+    (void)connection_->shutdown(true);
   } catch (...) {
     OBCX_ERROR("Failed to shut down WebSocket connection manager");
   }
@@ -621,7 +801,12 @@ void WebSocketConnectionManager::connect(
     const common::ConnectionConfig &config) {
   connection_->connect(config);
 }
-void WebSocketConnectionManager::disconnect() { connection_->shutdown(false); }
+void WebSocketConnectionManager::listen(ListenerConfig config) {
+  connection_->listen(std::move(config));
+}
+auto WebSocketConnectionManager::disconnect() -> std::shared_future<void> {
+  return connection_->shutdown(false);
+}
 auto WebSocketConnectionManager::is_connected() const -> bool {
   std::lock_guard lock(connection_->mutex);
   return connection_->connected;

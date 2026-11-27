@@ -49,6 +49,7 @@ class OneBot11TransportCapability final : public OneBot11Transport {
 public:
   using Config =
       std::variant<obcx::onebot11::configuration::WebSocketConnection,
+                   obcx::onebot11::configuration::ReverseWebSocketConnection,
                    obcx::onebot11::configuration::HttpConnection>;
 
   OneBot11TransportCapability(boost::asio::io_context &io_context,
@@ -93,6 +94,22 @@ public:
   OneBot11WebSocketTransportComponent(
       boost::asio::io_context &io_context,
       obcx::onebot11::configuration::WebSocketConnection config);
+
+  [[nodiscard]] auto descriptor() const -> ComponentDescriptor override;
+  void install_capabilities(CapabilityRegistry &registry) override;
+  void prepare(const CapabilityRegistry &registry) override;
+  void start() override;
+  void stop() override;
+
+private:
+  std::shared_ptr<OneBot11TransportCapability> transport_;
+};
+
+class OneBot11ReverseWebSocketTransportComponent final : public BotComponent {
+public:
+  OneBot11ReverseWebSocketTransportComponent(
+      boost::asio::io_context &io_context,
+      obcx::onebot11::configuration::ReverseWebSocketConnection config);
 
   [[nodiscard]] auto descriptor() const -> ComponentDescriptor override;
   void install_capabilities(CapabilityRegistry &registry) override;

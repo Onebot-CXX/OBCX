@@ -24,6 +24,7 @@ struct StandardEventContext {
   common::json native;
 };
 enum class EventIngressDisposition { Rejected, ApiOnly, EventCompatible };
+enum class EventIngressMode { EventOrApi, EventOnly };
 struct EventIngressFrame {
   EventIngressDisposition disposition;
   // Present only after strict event preflight, including the entire batch.
@@ -37,11 +38,13 @@ struct StandardEventAccess {
                         const obcx::bot::BotInstallationRef &,
                         std::shared_ptr<core::SelfIdentityCache>, ValueLimits);
   // Does not publish. Structural rejection blocks BOTH event paths. API-only
-  // frames remain on the existing response path, without event value limits.
-  static auto receive(StandardEventCapabilityV1 &, std::string_view)
+  // frames on a mixed channel bypass event limits; event-only listeners
+  // enforce those limits immediately, then reject API response frames.
+  static auto receive(StandardEventCapabilityV1 &, std::string_view,
+                      EventIngressMode = EventIngressMode::EventOrApi)
       -> EventIngressFrame;
   static auto event_candidate(const common::json &) -> bool;
-  // One preflighted entry at a time, so HTTP can stop the batch on transition.
+  // Admit one preflighted event object at a time.
   // Unsupported typed projections do not prevent legacy conversion.
   static void admit(StandardEventCapabilityV1 &, common::json,
                     const std::optional<core::SelfIdentityOrigin> &);

@@ -9,13 +9,13 @@
 #include "onebot11/bot/standard_event_runtime.hpp"
 #include "onebot11/network/receive_origin.hpp"
 
-#include <atomic>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/io_context.hpp>
-#include <boost/asio/steady_timer.hpp>
+#include <chrono>
+#include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
-#include <mutex>
 
 namespace obcx::onebot11::bot::standard::detail {
 enum class NativeAction : std::uint8_t;
@@ -24,17 +24,21 @@ enum class NativeAction : std::uint8_t;
 namespace obcx::network {
 namespace asio = boost::asio;
 
-/**
- * @brief HTTP连接管理器
- *
- * 实现通过HTTP轮询的方式与OneBot11实现通信。
- * 定期轮询获取事件，通过HTTP POST发送API请求。
- */
+// Sends OneBot 11 HTTP actions and receives HTTP POST event reports.
 class HttpConnectionManager {
 public:
   using EventCallback = onebot11::EventCallback;
-  HttpConnectionManager(asio::io_context &ioc,
-                        adapter::onebot11::ProtocolAdapter &adapter);
+  struct EventListenerConfig {
+    std::string host;
+    std::uint16_t port{};
+    std::string path;
+    std::string secret;
+    std::chrono::milliseconds read_timeout{};
+  };
+
+  HttpConnectionManager(
+      asio::io_context &ioc,
+      std::shared_ptr<adapter::onebot11::ProtocolAdapter> adapter);
   ~HttpConnectionManager();
 
   HttpConnectionManager(const HttpConnectionManager &) = delete;
@@ -44,8 +48,13 @@ public:
   auto operator=(HttpConnectionManager &&) -> HttpConnectionManager & = delete;
 
   // OneBot HTTP transport operations.
-  void connect(const common::ConnectionConfig &config);
-  void disconnect();
+  void connect(const common::ConnectionConfig &config,
+               EventListenerConfig event_config);
+  // Retire admission and close the acceptor immediately. The returned future
+  // (invalid if never started) becomes ready after inbound sessions and
+  // accept/retry operations drain. Keep the io_context running until then;
+  // do not wait on this future from the io_context's threads.
+  auto disconnect() -> std::shared_future<void>;
   [[nodiscard]] auto is_connected() const -> bool;
   auto send_action_and_wait_async(
       std::string action_payload, uint64_t echo_id,
@@ -78,51 +87,15 @@ public:
           obcx::onebot11::bot::standard::StandardEventCapabilityV1>);
   void set_connection_callback(std::function<void(bool)> callback);
   [[nodiscard]] auto get_connection_type() const -> std::string;
-  void set_poll_interval(std::chrono::milliseconds interval);
 
 private:
-  /**
-   * @brief 开始事件轮询
-   */
-  void start_polling();
-
-  /**
-   * @brief 停止事件轮询
-   */
-  void stop_polling();
-
-  /**
-   * @brief 轮询事件的协程
-   */
-  auto poll_events(std::uint64_t epoch, std::shared_ptr<HttpClient> client,
-                   std::optional<core::SelfIdentityOrigin> first_origin)
-      -> asio::awaitable<void>;
-
-  /**
-   * @brief 处理轮询到的事件
-   * @param events_json 事件JSON数组
-   */
-  void process_events(std::string_view events_json, std::uint64_t epoch,
-                      const std::optional<core::SelfIdentityOrigin> &origin);
-  void shutdown();
+  auto shutdown() -> std::shared_future<void>;
 
   asio::io_context &ioc_;
-  adapter::onebot11::ProtocolAdapter &adapter_;
-  EventCallback event_callback_;
-  std::shared_ptr<obcx::onebot11::bot::standard::StandardEventCapabilityV1>
-      standard_events_;
-  onebot11::OriginCapture origin_capture_;
   std::function<void(bool)> connection_callback_;
   struct ConnectionState;
   struct StandardRequest;
   std::shared_ptr<ConnectionState> connection_;
-
-  // 轮询控制
-  std::atomic<bool> is_polling_{false};
-  asio::steady_timer poll_timer_;
-
-  // 轮询间隔（毫秒）
-  std::chrono::milliseconds poll_interval_{1000};
 };
 
 } // namespace obcx::network

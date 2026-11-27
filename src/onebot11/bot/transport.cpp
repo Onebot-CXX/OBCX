@@ -83,19 +83,13 @@ void OneBot11TransportCapability::configure(
         "OneBot transport can only be configured once with a protocol");
   }
   impl_->protocol = std::move(protocol);
-  if (const auto *websocket =
-          std::get_if<obcx::onebot11::configuration::WebSocketConnection>(
-              &impl_->config)) {
-    (void)websocket;
+  if (std::holds_alternative<obcx::onebot11::configuration::HttpConnection>(
+          impl_->config)) {
+    impl_->manager = std::make_unique<network::HttpConnectionManager>(
+        *impl_->io_context, impl_->protocol);
+  } else {
     impl_->manager = std::make_unique<network::WebSocketConnectionManager>(
         *impl_->io_context, *impl_->protocol);
-  } else {
-    const auto &http =
-        std::get<obcx::onebot11::configuration::HttpConnection>(impl_->config);
-    auto manager = std::make_unique<network::HttpConnectionManager>(
-        *impl_->io_context, *impl_->protocol);
-    manager->set_poll_interval(http.poll_interval);
-    impl_->manager = std::move(manager);
   }
   if (impl_->standard_events)
     set_standard_events(impl_->standard_events);
@@ -115,15 +109,31 @@ void OneBot11TransportCapability::start() {
   if (auto *manager =
           std::get_if<std::unique_ptr<network::WebSocketConnectionManager>>(
               &impl_->manager)) {
-    (*manager)->connect(network_config(
-        std::get<obcx::onebot11::configuration::WebSocketConnection>(
-            impl_->config)));
+    if (const auto *reverse = std::get_if<
+            obcx::onebot11::configuration::ReverseWebSocketConnection>(
+            &impl_->config)) {
+      (*manager)->listen({.host = reverse->listen_host,
+                          .port = reverse->listen_port,
+                          .path = reverse->path,
+                          .access_token = reverse->access_token,
+                          .handshake_timeout = reverse->handshake_timeout,
+                          .action_timeout = reverse->action_timeout});
+    } else {
+      (*manager)->connect(network_config(
+          std::get<obcx::onebot11::configuration::WebSocketConnection>(
+              impl_->config)));
+    }
   } else if (auto *manager =
                  std::get_if<std::unique_ptr<network::HttpConnectionManager>>(
                      &impl_->manager)) {
-    (*manager)->connect(
-        network_config(std::get<obcx::onebot11::configuration::HttpConnection>(
-            impl_->config)));
+    const auto &http =
+        std::get<obcx::onebot11::configuration::HttpConnection>(impl_->config);
+    (*manager)->connect(network_config(http),
+                        {.host = http.event_listen_host,
+                         .port = http.event_listen_port,
+                         .path = http.event_path,
+                         .secret = http.event_secret,
+                         .read_timeout = http.event_read_timeout});
   } else {
     throw BotComponentRuntimeError("OneBot transport is not configured");
   }
@@ -131,15 +141,17 @@ void OneBot11TransportCapability::start() {
 }
 
 void OneBot11TransportCapability::stop() noexcept {
+  // BotInstallation drains its executor after stopping components and
+  // joins the runner. Do not block here (stop can run on that executor).
   try {
     if (auto *manager =
             std::get_if<std::unique_ptr<network::WebSocketConnectionManager>>(
                 &impl_->manager)) {
-      (*manager)->disconnect();
+      (void)(*manager)->disconnect();
     } else if (auto *manager =
                    std::get_if<std::unique_ptr<network::HttpConnectionManager>>(
                        &impl_->manager)) {
-      (*manager)->disconnect();
+      (void)(*manager)->disconnect();
     }
   } catch (...) { // NOLINT(bugprone-empty-catch)
   }
@@ -278,6 +290,39 @@ void OneBot11WebSocketTransportComponent::prepare(
 
 void OneBot11WebSocketTransportComponent::start() { transport_->start(); }
 void OneBot11WebSocketTransportComponent::stop() { transport_->stop(); }
+
+OneBot11ReverseWebSocketTransportComponent::
+    OneBot11ReverseWebSocketTransportComponent(
+        boost::asio::io_context &io_context,
+        obcx::onebot11::configuration::ReverseWebSocketConnection config)
+    : transport_(std::make_shared<OneBot11TransportCapability>(
+          io_context, std::move(config))) {}
+
+auto OneBot11ReverseWebSocketTransportComponent::descriptor() const
+    -> ComponentDescriptor {
+  return transport_descriptor("onebot11.transport.reverse-websocket",
+                              obcx::onebot11::bot::capability_ids::protocol);
+}
+
+void OneBot11ReverseWebSocketTransportComponent::install_capabilities(
+    CapabilityRegistry &registry) {
+  registry.install<OneBot11Transport>(
+      ComponentId{"onebot11.transport.reverse-websocket"},
+      CapabilityId{std::string{obcx::onebot11::bot::capability_ids::transport}},
+      transport_);
+}
+
+void OneBot11ReverseWebSocketTransportComponent::prepare(
+    const CapabilityRegistry &registry) {
+  transport_->configure(
+      registry.get<adapter::onebot11::ProtocolAdapter>(CapabilityId{
+          std::string{obcx::onebot11::bot::capability_ids::protocol}}));
+}
+
+void OneBot11ReverseWebSocketTransportComponent::start() {
+  transport_->start();
+}
+void OneBot11ReverseWebSocketTransportComponent::stop() { transport_->stop(); }
 
 OneBot11HttpTransportComponent::OneBot11HttpTransportComponent(
     boost::asio::io_context &io_context,

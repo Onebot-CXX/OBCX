@@ -19,7 +19,7 @@
 #include <vector>
 
 namespace obcx::network {
-class WebsocketClient;
+class WebsocketPeer;
 }
 namespace obcx::network::detail {
 namespace asio = boost::asio;
@@ -69,14 +69,14 @@ public:
   auto join_deadline() -> asio::awaitable<void>;
   const std::uint64_t echo;
   const std::uint64_t epoch;
-  const std::shared_ptr<WebsocketClient> client;
+  const std::shared_ptr<WebsocketPeer> client;
   const std::shared_ptr<sd::StandardCallState> call;
 
 private:
   friend class ActionRequestTracker;
   StandardPendingAction(asio::any_io_executor executor, std::uint64_t key,
                         std::uint64_t read_epoch,
-                        std::shared_ptr<WebsocketClient> original_client,
+                        std::shared_ptr<WebsocketPeer> original_client,
                         std::shared_ptr<sd::StandardCallState> state);
   void acknowledge_deadline();
   // Orders the initial arm post before the sole retirement post, even when
@@ -106,7 +106,7 @@ public:
   // Set published before any post-publication operation can throw, so the
   // coordinator can always retire/join even if initiation fails.
   void start_standard(std::uint64_t echo, std::uint64_t epoch,
-                      std::shared_ptr<WebsocketClient> client,
+                      std::shared_ptr<WebsocketPeer> client,
                       std::shared_ptr<sd::StandardCallState> call,
                       std::shared_ptr<StandardPendingAction> &published);
   auto receive_standard(std::uint64_t epoch, std::string_view frame) -> bool;

@@ -52,6 +52,10 @@ public:
    */
   auto parse_event(std::string_view json_str) -> std::optional<common::Event>;
 
+  // Convert an already parsed event without reparsing the wire payload.
+  auto convert_event(const common::json &document)
+      -> std::optional<common::Event>;
+
   /**
    * \~chinese
    * @brief 将"发送私聊消息"或"发送群消息"动作序列化为 v11 兼容的JSON字符串。

@@ -31,8 +31,8 @@ auto ProcessConfigAccess::catalog(const common::RuntimeConfigSnapshot &snapshot)
 namespace obcx::common {
 namespace {
 
-constexpr std::array<std::string_view, 2> kBotSecretFields = {"access_token",
-                                                              "proxy_password"};
+constexpr std::array<std::string_view, 3> kBotSecretFields = {
+    "access_token", "proxy_password", "event_secret"};
 
 auto load_secrets(const toml::table &document, const std::string &config_path)
     -> std::shared_ptr<const SecretStore> {

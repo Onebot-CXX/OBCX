@@ -2,7 +2,6 @@
 
 #include "common/message_type.hpp"
 #include "network/connection_config.hpp"
-#include "network/websocket_client.hpp"
 #include "onebot11/adapter/protocol_adapter.hpp"
 #include "onebot11/bot/detail/file_query.hpp"
 #include "onebot11/bot/standard_event_runtime.hpp"
@@ -10,7 +9,9 @@
 #include "onebot11/network/websocket/detail/action_request_tracker.hpp"
 
 #include <boost/asio.hpp>
+#include <chrono>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -43,8 +44,20 @@ public:
   auto operator=(WebSocketConnectionManager &&)
       -> WebSocketConnectionManager & = delete;
 
+  struct ListenerConfig {
+    std::string host;
+    std::uint16_t port;
+    std::string path;
+    std::string access_token;
+    std::chrono::milliseconds handshake_timeout;
+    std::chrono::milliseconds action_timeout;
+  };
+
   void connect(const common::ConnectionConfig &config);
-  void disconnect();
+  void listen(ListenerConfig config);
+  // A listener stop can be awaited off the io_context while it drains.
+  // Forward mode keeps its asynchronous close and returns an invalid future.
+  auto disconnect() -> std::shared_future<void>;
   [[nodiscard]] auto is_connected() const -> bool;
   auto send_action_and_wait_async(
       std::string action_payload, uint64_t echo_id,

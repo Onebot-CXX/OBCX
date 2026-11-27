@@ -122,7 +122,7 @@ auto ActionRequestTracker::start(std::uint64_t echo,
 }
 StandardPendingAction::StandardPendingAction(
     asio::any_io_executor executor, std::uint64_t key, std::uint64_t read_epoch,
-    std::shared_ptr<WebsocketClient> original_client,
+    std::shared_ptr<WebsocketPeer> original_client,
     std::shared_ptr<sd::StandardCallState> state)
     : echo(key), epoch(read_epoch), client(std::move(original_client)),
       call(std::move(state)), timer_(executor), deadline_joined_(executor, 1),
@@ -151,7 +151,7 @@ void StandardPendingAction::acknowledge_deadline() {
 }
 void ActionRequestTracker::start_standard(
     std::uint64_t echo, std::uint64_t epoch,
-    std::shared_ptr<WebsocketClient> client,
+    std::shared_ptr<WebsocketPeer> client,
     std::shared_ptr<sd::StandardCallState> call,
     std::shared_ptr<StandardPendingAction> &published) {
   if (!call)
