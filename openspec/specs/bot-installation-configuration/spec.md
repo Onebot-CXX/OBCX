@@ -4,6 +4,7 @@
 Define exact installation configuration, typed connection validation, and secret-safe side-effect-free preparation.
 
 ## Requirements
+
 ### Requirement: Bot configuration identifies exact installations and surfaces
 Each `bots.<installation_id>` table SHALL define `enabled`, an exact `surface`, and a `transport`. The table key SHALL be the installation id used by ingress and `BotClient`; supported surfaces in this change are exactly `onebot11.qq` and `telegram.bot_api`.
 
@@ -31,7 +32,7 @@ The registered platform module SHALL parse its closed connection schema into an 
 - **THEN** validation fails instead of returning a default connection enum
 
 ### Requirement: Only implemented surface and transport combinations are accepted
-The supported matrix SHALL be `onebot11.qq` with `websocket`, `onebot11.qq` with `http`, and `telegram.bot_api` with `http`. Telegram WebSocket and every other combination MUST be rejected during parsing and MUST NOT have an enum value, fallback branch, or runtime delayed failure.
+The supported matrix SHALL be `onebot11.qq` with `websocket`, `onebot11.qq` with `reverse_websocket`, `onebot11.qq` with `http`, and `telegram.bot_api` with `http`. Telegram WebSocket, Telegram reverse WebSocket, and every other combination MUST be rejected during parsing and MUST NOT have an enum value, fallback branch, or runtime delayed failure.
 
 #### Scenario: Telegram WebSocket is configured
 - **WHEN** a Telegram installation selects `websocket`
@@ -40,6 +41,14 @@ The supported matrix SHALL be `onebot11.qq` with `websocket`, `onebot11.qq` with
 #### Scenario: OneBot HTTP is configured
 - **WHEN** an OneBot installation selects `http` with valid connection fields
 - **THEN** the reviewed OneBot HTTP component recipe is selected
+
+#### Scenario: OneBot reverse WebSocket is configured
+- **WHEN** an OneBot installation selects `reverse_websocket` with valid connection fields
+- **THEN** the reviewed OneBot reverse WebSocket component recipe is selected
+
+#### Scenario: Telegram reverse WebSocket is configured
+- **WHEN** a Telegram installation selects `reverse_websocket`
+- **THEN** validation reports that the surface/transport combination is unsupported before provider I/O
 
 ### Requirement: Connection keys and units are explicit and validated
 The parser SHALL maintain a closed key set per connection variant, require every mandatory option explicitly, use `_ms` suffixes for millisecond durations, and validate ports, positive and bounded timeouts, TLS/proxy combinations, required credentials, and provider-specific polling fields. Unknown, misspelled, ignored, misplaced, or missing mandatory keys MUST cause a path-specific secret-safe diagnostic. Disabled installations SHALL receive the same validation. The optional proxy group MAY be absent as a whole; when supplied, every required proxy field MUST be explicit. No connection-option defaults SHALL be supplied.

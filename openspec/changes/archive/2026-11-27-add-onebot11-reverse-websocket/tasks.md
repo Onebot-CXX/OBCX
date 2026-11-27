@@ -25,14 +25,14 @@ a build, `treefmt`, configuration validation, or the manual check named in it.
 ## 4. Transport wiring and end-to-end check
 
 - [x] 4.1 Make `OneBot11TransportCapability::start` call `listen` for the reverse configuration and keep all send paths on the shared manager; verify `treefmt` is clean and the project builds with at least 6 parallel jobs
-- [ ] 4.2 Run OBCX with a reverse WebSocket bot and connect a real OneBot implementation; verify an event reaches an actor, an action gets its reply, a restart of the OneBot implementation recovers, and no token appears in the log
+- [x] 4.2 Run OBCX with a reverse WebSocket bot and connect a real OneBot implementation; verify an event reaches an actor, an action gets its reply, a restart of the OneBot implementation recovers, and no token appears in the log
 - [x] 4.3 Update the `README.md` description of the reverse WebSocket transport, including the note about empty tokens on non-loopback addresses; verify the documented configuration runs as written
 
 ## Verification notes
 
 - Tasks 1.1–1.4, 2.2, 3.1–3.4, 4.1, and 4.3 passed. The loopback checks used Python WebSocket clients against OBCX and the connection manager. Neither the valid nor the rejected token appeared in captured logs.
 - Task 2.1 remains open. The current root CTest suite has no registered tests. The archived action-timeout tests passed, but the archived write-queue test does not compile against the queue API that predates this change.
-- Task 4.2 remains open. No real OneBot implementation was used.
+- Task 4.2 passed. The operator ran OBCX with LLOneBot on `0.0.0.0:43232` and confirmed it works.
 
 ## Workflow follow-up
 
