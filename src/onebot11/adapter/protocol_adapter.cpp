@@ -1,14 +1,11 @@
 #include "onebot11/adapter/protocol_adapter.hpp"
 #include "common/logger.hpp"
-#include "onebot11/adapter/event_converter.hpp"
 #include "onebot11/adapter/message_converter.hpp"
 
-namespace obcx::adapter::onebot11 {
+#include <charconv>
+#include <stdexcept>
 
-auto ProtocolAdapter::parse_event(std::string_view json_str)
-    -> std::optional<common::Event> {
-  return EventConverter::from_v11_json(json_str);
-}
+namespace obcx::adapter::onebot11 {
 
 auto ProtocolAdapter::serialize_send_message_request(
     std::string_view target_id, const common::Message &message,
@@ -40,7 +37,7 @@ auto ProtocolAdapter::serialize_delete_message_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -54,19 +51,27 @@ auto ProtocolAdapter::serialize_get_self_info_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
 auto ProtocolAdapter::serialize_get_user_info_request(
     std::string_view chat_id, std::string_view user_id, bool no_cache,
     const std::optional<uint64_t> &echo) -> std::string {
-  // For OneBot11, chat_id is not needed for get_stranger_info
+  // For OneBot11, chat_id is not needed for get_stranger_info.
+  // The standard API takes an int64 QQ ID, not a JSON string.
+  std::int64_t numeric_user_id = 0;
+  const auto [end, error] = std::from_chars(
+      user_id.data(), user_id.data() + user_id.size(), numeric_user_id);
+  if (error != std::errc{} || end != user_id.data() + user_id.size() ||
+      numeric_user_id <= 0) {
+    throw std::invalid_argument("Invalid OneBot user_id");
+  }
   nlohmann::json j;
   j["action"] = "get_stranger_info";
 
   nlohmann::json params;
-  params["user_id"] = user_id;
+  params["user_id"] = numeric_user_id;
   params["no_cache"] = no_cache;
 
   j["params"] = params;
@@ -75,7 +80,7 @@ auto ProtocolAdapter::serialize_get_user_info_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -95,7 +100,7 @@ auto ProtocolAdapter::serialize_get_chat_info_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -116,7 +121,7 @@ auto ProtocolAdapter::serialize_get_chat_member_info_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -137,7 +142,7 @@ auto ProtocolAdapter::serialize_get_chat_admins_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -159,7 +164,7 @@ auto ProtocolAdapter::serialize_kick_chat_member_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -180,7 +185,7 @@ auto ProtocolAdapter::serialize_ban_chat_member_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -202,7 +207,7 @@ auto ProtocolAdapter::serialize_unban_chat_member_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -222,7 +227,7 @@ auto ProtocolAdapter::serialize_ban_all_members_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -260,7 +265,7 @@ auto ProtocolAdapter::serialize_leave_chat_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -308,7 +313,7 @@ auto ProtocolAdapter::serialize_send_private_message_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized private message request: segments={}", message.size());
   return j.dump();
 }
 
@@ -329,7 +334,7 @@ auto ProtocolAdapter::serialize_send_group_message_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized group message request: segments={}", message.size());
   return j.dump();
 }
 
@@ -348,7 +353,7 @@ auto ProtocolAdapter::serialize_get_message_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -367,7 +372,7 @@ auto ProtocolAdapter::serialize_get_forward_msg_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized get_forward_msg request: {}", j.dump());
+  OBCX_TRACE("Serialized get_forward_msg request");
   return j.dump();
 }
 
@@ -381,7 +386,7 @@ auto ProtocolAdapter::serialize_get_friend_list_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -395,7 +400,7 @@ auto ProtocolAdapter::serialize_get_group_list_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -409,7 +414,7 @@ auto ProtocolAdapter::serialize_get_status_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -423,7 +428,7 @@ auto ProtocolAdapter::serialize_get_version_info_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -439,7 +444,7 @@ auto ProtocolAdapter::serialize_set_group_name_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -456,7 +461,7 @@ auto ProtocolAdapter::serialize_set_group_admin_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -473,7 +478,7 @@ auto ProtocolAdapter::serialize_set_group_anonymous_ban_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -489,7 +494,7 @@ auto ProtocolAdapter::serialize_set_group_anonymous_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -506,7 +511,7 @@ auto ProtocolAdapter::serialize_set_group_portrait_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -522,7 +527,7 @@ auto ProtocolAdapter::serialize_get_group_honor_info_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -545,7 +550,7 @@ auto ProtocolAdapter::serialize_set_friend_add_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -570,7 +575,7 @@ auto ProtocolAdapter::serialize_set_group_add_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -584,7 +589,19 @@ auto ProtocolAdapter::serialize_get_image_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized get_image request");
+  return j.dump();
+}
+
+auto ProtocolAdapter::serialize_get_image_request(
+    std::string_view file, bool download, const std::optional<uint64_t> &echo)
+    -> std::string {
+  nlohmann::json j{{"action", "get_image"},
+                   {"params", {{"file", file}, {"download", download}}}};
+  if (echo) {
+    j["echo"] = *echo;
+  }
+  OBCX_TRACE("Serialized get_image request with explicit download policy");
   return j.dump();
 }
 
@@ -600,7 +617,7 @@ auto ProtocolAdapter::serialize_get_record_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -614,7 +631,7 @@ auto ProtocolAdapter::serialize_can_send_image_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -628,7 +645,7 @@ auto ProtocolAdapter::serialize_can_send_record_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -647,7 +664,7 @@ auto ProtocolAdapter::serialize_get_cookies_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -661,7 +678,7 @@ auto ProtocolAdapter::serialize_get_csrf_token_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -680,7 +697,7 @@ auto ProtocolAdapter::serialize_get_credentials_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -696,7 +713,7 @@ auto ProtocolAdapter::serialize_get_group_file_url_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -712,8 +729,22 @@ auto ProtocolAdapter::serialize_get_private_file_url_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
+}
+
+auto ProtocolAdapter::serialize_set_msg_emoji_like_request(
+    std::string_view message_id, std::string_view emoji_id, bool set,
+    const std::optional<uint64_t> &echo) -> std::string {
+  nlohmann::json request{{"action", "set_msg_emoji_like"},
+                         {"params",
+                          {{"message_id", std::string{message_id}},
+                           {"emoji_id", std::string{emoji_id}},
+                           {"set", set}}}};
+  if (echo) {
+    request["echo"] = *echo;
+  }
+  return request.dump();
 }
 
 auto ProtocolAdapter::serialize_group_poke_request(
@@ -728,7 +759,7 @@ auto ProtocolAdapter::serialize_group_poke_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  OBCX_TRACE("Serialized action request");
   return j.dump();
 }
 
@@ -744,7 +775,9 @@ auto ProtocolAdapter::serialize_send_group_forward_msg_request(
     j["echo"] = echo.value();
   }
 
-  OBCX_DEBUG("Serialized action request: {}", j.dump());
+  // Forward nodes can contain private descriptions and complete base64 images.
+  // Keep their content out of diagnostics even when trace logging is enabled.
+  OBCX_TRACE("Serialized group forward request: nodes={}", messages.size());
   return j.dump();
 }
 

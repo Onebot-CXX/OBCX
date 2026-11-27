@@ -8,33 +8,32 @@
   "configurePresets": [
     {
       "name": "actor-dev",
-      "displayName": "Actor development",
+      "displayName": "Workspace development (core + actors)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/actor-dev",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "OBCX_BUILD_TESTS": "ON",
+        "OBCX_PACKAGES_WORKSPACE": "${sourceDir}/packages.toml",
+        "OBCX_PACKAGES_CACHE": "${sourceDir}/build/actor-dev/package-state/sources",
+        "OBCX_PACKAGES_STATE_DIR": "${sourceDir}/build/actor-dev/package-state/cmake",
+        "OBCX_PACKAGES_MODE": "development",
+        "OBCX_PACKAGES_NETWORK": "allow",
         "OBCX_BUILD_BENCHMARKS": "OFF"
       }
     },
     {
       "name": "actor-release",
-      "displayName": "Actor-only release",
+      "displayName": "Workspace release (core + actors)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/actor-release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "OBCX_BUILD_TESTS": "ON",
+        "OBCX_PACKAGES_WORKSPACE": "${sourceDir}/packages.toml",
+        "OBCX_PACKAGES_CACHE": "${sourceDir}/build/actor-release/package-state/sources",
+        "OBCX_PACKAGES_STATE_DIR": "${sourceDir}/build/actor-release/package-state/cmake",
+        "OBCX_PACKAGES_MODE": "development",
+        "OBCX_PACKAGES_NETWORK": "allow",
         "OBCX_BUILD_BENCHMARKS": "ON"
-      }
-    },
-    {
-      "name": "actor-conformance",
-      "displayName": "Actor package cross-repository conformance",
-      "inherits": "actor-release",
-      "binaryDir": "${sourceDir}/build/actor-conformance",
-      "cacheVariables": {
-        "OBCX_ENABLE_CROSS_REPO_ACTOR_TESTS": "ON"
       }
     }
   ],
@@ -46,47 +45,6 @@
     {
       "name": "actor-release",
       "configurePreset": "actor-release"
-    },
-    {
-      "name": "actor-conformance",
-      "configurePreset": "actor-conformance"
-    }
-  ],
-  "testPresets": [
-    {
-      "name": "actor-fast",
-      "configurePreset": "actor-dev",
-      "filter": {
-        "exclude": {
-          "label": "(compile-contract|contract|architecture|installed-sdk|conformance|slow)"
-        }
-      },
-      "output": {
-        "outputOnFailure": true
-      }
-    },
-    {
-      "name": "actor-full",
-      "configurePreset": "actor-dev",
-      "filter": {
-        "exclude": {
-          "label": "(conformance|slow)"
-        }
-      },
-      "output": {
-        "outputOnFailure": true
-      }
-    },
-    {
-      "name": "actor-dev",
-      "inherits": "actor-full"
-    },
-    {
-      "name": "actor-conformance",
-      "configurePreset": "actor-conformance",
-      "output": {
-        "outputOnFailure": true
-      }
     }
   ]
 }

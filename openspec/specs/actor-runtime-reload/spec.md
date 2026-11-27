@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change restore-actor-runtime-reload. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Operators can request an actor-runtime reload
 OBCX SHALL expose a `reload` command through both the TUI and `--no-tui`
 operator command interfaces. The command MUST reload the root configuration
@@ -111,6 +113,10 @@ MUST be rejected without changing the active generation.
 - **WHEN** an old-generation actor task is suspended on Asio during reload
 - **THEN** OBCX does not unload that actor library until the task reaches a terminal state and releases its generation reference
 
+#### Scenario: Actor I/O services retain actor code
+- **WHEN** an actor created Asio I/O objects on the generation's actor I/O executor
+- **THEN** OBCX MUST keep that actor's image loaded until the actor I/O execution context and its services have been destroyed, on every platform
+
 ### Requirement: Process-owned configuration changes require restart
 The initial reload contract SHALL support actor entries, actor-owned
 configuration, pipelines, and routing policy. It MUST reject changes to bot
@@ -130,20 +136,20 @@ MUST NOT apply a supported subset of an otherwise rejected candidate.
 - **WHEN** a candidate changes database instance definitions or the resolved actor, actor-I/O, or blocking worker counts
 - **THEN** reload is rejected as restart-required and no candidate values become active
 
-### Requirement: Live bot lookup remains process-owned across generations
-OBCX SHALL keep live bot connections and their populated `BotRegistry`
-process-owned. Startup and every candidate generation MUST register the same
-process-owned registry reference in actor services; a generation builder MUST
-NOT create, clone, clear, or repopulate a generation-local registry during
-reload.
+### Requirement: Bot installations remain process-owned across generations
+OBCX SHALL retain its process-owned installation directory, sealed platform
+catalog and operation gateway across actor generations. Generation services
+SHALL expose data-only clients and current configuration resolution, not a
+live-bot registry. Candidate construction MUST NOT recreate connections,
+replace the catalog, mutate the active self cache or rebuild process resources.
 
 #### Scenario: Candidate generation becomes active
 - **WHEN** a reload cuts over after bots have already been started and registered
-- **THEN** actors in the new generation resolve and forward through the same still-running bot instances without re-registering or reconnecting them
+- **THEN** generation clients route through the same process-owned gateway/installations without re-registering or reconnecting them
 
 #### Scenario: Candidate preparation inspects bot availability
 - **WHEN** the candidate builder validates a configured bot identity before readiness
-- **THEN** it resolves the identity against the process-owned registry without mutating the registry or the active generation
+- **THEN** it checks the process-owned installation metadata/capabilities without mutating live installations or the active generation
 
 ### Requirement: Reload state is observable without exposing contents
 OBCX SHALL report a monotonically increasing reload attempt identifier, active
@@ -203,3 +209,70 @@ failure details rather than discarded.
 
 - **WHEN** bot ingress completes without throwing but its orchestrator result contains one or more actor failures
 - **THEN** OBCX logs the platform, bot identity, failure count, first failing pipeline, stage, actor, stable code, retryability, and safe message without logging the message payload
+
+### Requirement: Generation lifecycle gates actor-owned background work
+OBCX SHALL provide each runtime generation with a lifecycle service that accepts actor-owned start and stop callbacks during candidate preparation without starting background work. The service SHALL create a fresh validity token only after the generation becomes active, invalidate that token before invoking stop callbacks, and admit valid-token work through leases that participate in the generation's existing drain accounting. Core MUST NOT own actor scheduling policy or timers.
+
+#### Scenario: Prepared candidate remains inactive
+- **WHEN** an actor subscribes lifecycle callbacks while its candidate generation is being prepared or validated
+- **THEN** no start callback runs and the candidate cannot acquire a background-work lease before active publication
+
+#### Scenario: Published generation activates
+- **WHEN** a prepared generation is atomically published as active
+- **THEN** its lifecycle start callbacks receive a fresh valid token and may arrange actor-owned background work
+
+#### Scenario: Reload begins draining
+- **WHEN** reload closes ingress and starts draining the active generation
+- **THEN** OBCX invalidates the generation token before invoking stop callbacks, rejects new leases for that token, and waits for existing work leases to retire
+
+#### Scenario: Drain timeout retains the old generation
+- **WHEN** reload aborts because the old generation does not drain before its deadline
+- **THEN** OBCX reactivates the retained generation with a fresh token rather than making the invalid token valid again
+
+#### Scenario: Candidate cutover succeeds
+- **WHEN** the old generation drains and the candidate is published
+- **THEN** OBCX retires the old lifecycle callbacks before unloading old actor code and activates background work only for the published candidate
+
+#### Scenario: Process shutdown begins
+- **WHEN** OBCX begins runtime shutdown
+- **THEN** it invalidates active background work, retires lifecycle callback closures, and retains generation code until admitted callbacks have completed
+
+### Requirement: Restart constraints remain process-owned across generations
+OBCX SHALL expose one process-owned restart-constraint registry to runtime generations. The registry SHALL compare candidate values by exact actor and key identity without mutating the published value and SHALL retain explicitly published values across generation replacement. It MUST NOT embed actor-specific policy, configuration defaults, or credentials.
+
+#### Scenario: Candidate checks an unchanged value
+- **WHEN** candidate preparation compares an actor/key value equal to the value retained by the registry
+- **THEN** the registry reports compatibility without changing its stored value
+
+#### Scenario: Candidate checks a changed value
+- **WHEN** candidate preparation compares a different value for an existing exact actor/key pair
+- **THEN** the registry reports incompatibility so the caller can require process restart
+
+#### Scenario: Actor and key boundaries differ
+- **WHEN** two constraints have text that could collide under naive concatenation but different actor or key boundaries
+- **THEN** the registry treats them as distinct exact identities
+
+### Requirement: Success notification ingress is independent of retiring executors
+
+Successful-operation notifications that become new actor root events SHALL enter through the existing reload ingress gate using a process-owned notification executor. Actor reload MUST NOT stop or join that executor. A notification waiting outside the closed gate MUST NOT retain the originating generation's executor work or acquire a lease on that generation merely to wait for reopening. A notification admitted before gate closure SHALL retain normal route-drain and generation-scoped execution semantics. This separation MUST preserve retirement-before-reopen ordering, existing drain-timeout behavior, and safe actor library lifetimes; it MUST NOT enable Bot configuration changes during reload.
+
+#### Scenario: Send completion creates notification while ingress is closed
+- **WHEN** an old-generation operation succeeds during cutover and its notification reaches the closed ingress gate before obtaining route admission
+- **THEN** the notification waits on the process executor without preventing the originating operation and old actor I/O executor from retiring
+- **AND** after successful cutover the notification enters the selected new generation exactly once
+
+#### Scenario: Notification entered the old generation before closure
+- **WHEN** a success notification acquired old-generation route admission before the reload gate closed
+- **THEN** its routed work remains on the old generation and participates in the existing drain deadline rather than bypassing drain or migrating to the candidate
+
+#### Scenario: Unrelated admitted work causes a drain timeout
+- **WHEN** reload times out waiting for old-generation route leases while a success notification waits outside ingress
+- **THEN** the old generation is retained and the reopened gate admits the waiting notification to that old generation without losing it solely because reload was attempted
+
+#### Scenario: Reload follows a completed notification overlap
+- **WHEN** the old generation retires, ingress reopens, and a later reload is requested after successful-operation notifications overlapped the previous cutover
+- **THEN** the previous reload has released its busy reservation and the later request is not rejected as busy because a notification retained the retired executor
+
+#### Scenario: Candidate changes Bot enabled state
+- **WHEN** a candidate enables or disables a Bot installation while process notification handling is configured
+- **THEN** preparation still rejects the candidate as restart-required before gate closure and leaves the current Bot installations and notification executor unchanged

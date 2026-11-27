@@ -5,18 +5,20 @@ if(NOT "$ENV{IN_NIX_SHELL}" STREQUAL "")
   set(OBCX_IN_NIX_SHELL ON)
 endif()
 
-project(OBCX VERSION 1.1.0 LANGUAGES CXX)
+project(OBCX VERSION 2.7.0 LANGUAGES CXX)
 
-find_program(OBCX_PATCHELF_EXECUTABLE NAMES patchelf REQUIRED)
-
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|aarch64|arm64)$")
+  find_program(OBCX_PATCHELF_EXECUTABLE NAMES patchelf REQUIRED)
+elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  find_program(OBCX_INSTALL_NAME_TOOL_EXECUTABLE NAMES install_name_tool REQUIRED)
+  find_program(OBCX_OTOOL_EXECUTABLE NAMES otool REQUIRED)
+  find_program(OBCX_CODESIGN_EXECUTABLE NAMES codesign REQUIRED)
+else()
   message(FATAL_ERROR
-    "OBCX reflected actor SDK supports Linux x86_64 and arm64 only")
-endif()
-if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|aarch64|arm64)$")
-  message(FATAL_ERROR
-    "OBCX reflected actor SDK supports Linux x86_64 and arm64 only; got "
-    "${CMAKE_SYSTEM_PROCESSOR}")
+    "OBCX reflected actor SDK supports Linux x86_64/arm64 and Darwin arm64 only; got "
+    "${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}")
 endif()
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR
    CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16.1)
@@ -52,7 +54,10 @@ if(NOT OBCX_CXX26_REFLECTION_SUPPORTED)
     "GCC cannot compile the OBCX C++26 reflection probe. Use GCC 16.1+ "
     "with -std=c++26 -freflection and libstdc++ <meta> support.")
 endif()
-add_compile_options(-freflection)
+# Ordinary packages may explicitly select C++20/23 without the actor SDK.
+# GCC rejects reflection in those modes; keep it on the C++26 core/actors.
+add_compile_options(
+  "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<VERSION_GREATER_EQUAL:$<TARGET_PROPERTY:CXX_STANDARD>,26>>:-freflection>")
 
 set(OBCX_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
 set(OBCX_VERSION_MINOR ${PROJECT_VERSION_MINOR})
@@ -63,7 +68,9 @@ configure_file(
   "${CMAKE_BINARY_DIR}/generated/obcx/version.hpp"
   @ONLY)
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+if(APPLE)
+  set(VCPKG_TRIPLET "arm64-osx")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
   set(VCPKG_TRIPLET "arm64-linux")
 else()
   set(VCPKG_TRIPLET "x64-linux")
@@ -123,18 +130,23 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
+find_package(CURL 8.0 REQUIRED)
 find_package(ZLIB REQUIRED)
 if(OBCX_IN_NIX_SHELL)
   find_package(SQLite3 REQUIRED)
-  set(OBCX_SQLITE_TARGET SQLite::SQLite3)
+  set(OBCX_SQLITE_TARGET SQLite3::SQLite3)
 else()
   find_package(unofficial-sqlite3 CONFIG QUIET)
   if(TARGET unofficial::sqlite3::sqlite3)
     set(OBCX_SQLITE_TARGET unofficial::sqlite3::sqlite3)
   else()
     find_package(SQLite3 REQUIRED)
-    set(OBCX_SQLITE_TARGET SQLite::SQLite3)
+    set(OBCX_SQLITE_TARGET SQLite3::SQLite3)
   endif()
+endif()
+# FindSQLite3 introduced the canonical target name in CMake 4.3.
+if(TARGET SQLite::SQLite3 AND NOT TARGET SQLite3::SQLite3)
+  add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
 endif()
 if(OBCX_IN_NIX_SHELL)
   find_package(PkgConfig REQUIRED)
@@ -169,6 +181,7 @@ else()
 endif()
 
 find_package(tomlplusplus CONFIG REQUIRED)
+include(cmake/OBCXToml.cmake)
 find_package(ftxui CONFIG REQUIRED)
 find_package(re2 CONFIG REQUIRED)
 
@@ -200,29 +213,45 @@ if(OBCX_ENABLE_IO_URING)
   endif()
 endif()
 
-include_directories(${CMAKE_SOURCE_DIR}/include)
-include_directories(${CMAKE_BINARY_DIR}/generated)
-
-option(OBCX_BUILD_TESTS "Build tests" OFF)
 option(OBCX_BUILD_BENCHMARKS "Build repeatable benchmark executables" OFF)
 
-if(OBCX_BUILD_TESTS)
-  enable_testing()
+# Operator-approved default: ordinary builds keep the system allocator.
+option(OBCX_ENABLE_JEMALLOC_PROFILING
+       "Link the application with profiling-capable jemalloc" OFF)
+if(OBCX_ENABLE_JEMALLOC_PROFILING)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(OBCX_JEMALLOC REQUIRED IMPORTED_TARGET jemalloc)
+  include(CheckCXXSourceRuns)
+  if(NOT CMAKE_CROSSCOMPILING)
+    set(_OBCX_SAVED_REQUIRED_LIBRARIES "${CMAKE_REQUIRED_LIBRARIES}")
+    set(CMAKE_REQUIRED_LIBRARIES PkgConfig::OBCX_JEMALLOC)
+    # Recheck if an operator changes the selected jemalloc installation.
+    unset(OBCX_JEMALLOC_PROFILING_SUPPORTED CACHE)
+    check_cxx_source_runs([[
+#include <jemalloc/jemalloc.h>
+int main() {
+  bool prof = false, stats = false;
+  size_t size = sizeof(bool);
+  if (mallctl("config.prof", &prof, &size, nullptr, 0) != 0) return 1;
+  size = sizeof(bool);
+  if (mallctl("config.stats", &stats, &size, nullptr, 0) != 0) return 1;
+  return prof && stats ? 0 : 1;
+}
+]] OBCX_JEMALLOC_PROFILING_SUPPORTED)
+    set(CMAKE_REQUIRED_LIBRARIES "${_OBCX_SAVED_REQUIRED_LIBRARIES}")
+    unset(_OBCX_SAVED_REQUIRED_LIBRARIES)
+    if(NOT OBCX_JEMALLOC_PROFILING_SUPPORTED)
+      message(FATAL_ERROR
+        "OBCX_ENABLE_JEMALLOC_PROFILING requires jemalloc built with profiling and statistics support")
+    endif()
+  endif()
 endif()
-
 
 add_subdirectory(src)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
-include(cmake/OBCXActorLoader.cmake)
-
-if(EXISTS "${CMAKE_SOURCE_DIR}/actors.toml")
-  obcx_load_actors("${CMAKE_SOURCE_DIR}/actors.toml")
-endif()
-
-if(OBCX_BUILD_TESTS)
-  add_subdirectory(tests)
-endif()
+include(OBCXPackages)
+obcx_load_configured_workspace()
 
 if(OBCX_BUILD_BENCHMARKS)
   add_subdirectory(benchmarks)

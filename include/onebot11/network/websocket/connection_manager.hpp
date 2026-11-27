@@ -1,21 +1,27 @@
 #pragma once
 
 #include "common/message_type.hpp"
-#include "interfaces/connection_manager.hpp"
-#include "network/websocket_client.hpp"
+#include "network/connection_config.hpp"
 #include "onebot11/adapter/protocol_adapter.hpp"
+#include "onebot11/bot/detail/file_query.hpp"
+#include "onebot11/bot/standard_event_runtime.hpp"
+#include "onebot11/network/receive_origin.hpp"
 #include "onebot11/network/websocket/detail/action_request_tracker.hpp"
 
 #include <boost/asio.hpp>
+#include <chrono>
 #include <functional>
+#include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 
-namespace obcx::adapter {
-class ProtocolAdapter;
+namespace obcx::onebot11::bot::standard::detail {
+enum class NativeAction : std::uint8_t;
 }
 
 namespace obcx::network {
+namespace asio = boost::asio;
 
 /**
  * @brief WebSocket连接管理器
@@ -23,12 +29,13 @@ namespace obcx::network {
  * 实现通过WebSocket与 OneBot v11 实现的持久连接。
  * 管理 WebsocketClient 的生命周期，并实现自动重连逻辑。
  */
-class WebSocketConnectionManager : public IConnectionManager {
+class WebSocketConnectionManager {
 public:
+  using EventCallback = onebot11::EventCallback;
   WebSocketConnectionManager(
       asio::io_context &ioc, adapter::onebot11::ProtocolAdapter &adapter,
       detail::ActionDeadlineFactory deadline_factory = {});
-  ~WebSocketConnectionManager() override;
+  ~WebSocketConnectionManager();
 
   WebSocketConnectionManager(const WebSocketConnectionManager &) = delete;
   auto operator=(const WebSocketConnectionManager &)
@@ -37,66 +44,67 @@ public:
   auto operator=(WebSocketConnectionManager &&)
       -> WebSocketConnectionManager & = delete;
 
-  void connect(const common::ConnectionConfig &config) override;
-  void disconnect() override;
-  auto is_connected() const -> bool override;
-  auto send_action_and_wait_async(std::string action_payload, uint64_t echo_id)
-      -> asio::awaitable<std::string> override;
-  void set_event_callback(EventCallback callback) override;
-  auto get_connection_type() const -> std::string override;
+  struct ListenerConfig {
+    std::string host;
+    std::uint16_t port;
+    std::string path;
+    std::string access_token;
+    std::chrono::milliseconds handshake_timeout;
+    std::chrono::milliseconds action_timeout;
+  };
 
-  /**
-   * @brief 通过 WebSocket 启动连接过程。(兼容方法)
-   * @param host 主机
-   * @param port 端口
-   * @param access_token 访问令牌
-   */
-  void connect_ws(std::string host, uint16_t port, std::string access_token);
+  void connect(const common::ConnectionConfig &config);
+  void listen(ListenerConfig config);
+  // A listener stop can be awaited off the io_context while it drains.
+  // Forward mode keeps its asynchronous close and returns an invalid future.
+  auto disconnect() -> std::shared_future<void>;
+  [[nodiscard]] auto is_connected() const -> bool;
+  auto send_action_and_wait_async(
+      std::string action_payload, uint64_t echo_id,
+      std::optional<std::uint64_t> expected_epoch = std::nullopt)
+      -> asio::awaitable<std::string>;
+  auto send_profile_action(std::string payload, std::uint64_t echo,
+                           core::SelfIdentityOrigin origin,
+                           onebot11::OriginValidation validate,
+                           onebot11::ProfilePublication publish)
+      -> asio::awaitable<core::SelfIdentityCache::Result>;
+  void set_origin_capture(onebot11::OriginCapture capture);
+  void set_event_callback(EventCallback callback);
+  void set_standard_events(
+      std::shared_ptr<
+          obcx::onebot11::bot::standard::StandardEventCapabilityV1>);
+  void set_connection_callback(std::function<void(bool)> callback);
+  [[nodiscard]] auto get_connection_type() const -> std::string;
 
   /**
    * @brief 获取发送操作的strand，用于确保发送操作的线程安全
    * @return 发送操作的strand引用
    */
-  auto get_send_strand() -> auto & { return send_strand_; }
+  auto get_send_strand() -> asio::strand<asio::io_context::executor_type> &;
+
+  // Owning synchronous wrapper. Caller cancellation signals must be emitted
+  // on the caller's serialized Asio domain; internal children use send_strand.
+  auto send_standard_action(
+      obcx::onebot11::bot::standard::detail::NativeAction action,
+      obcx::onebot11::bot::standard::ExecutionMode mode, std::string parameters,
+      std::uint64_t echo,
+      std::shared_ptr<obcx::onebot11::bot::standard::detail::StandardCallState>
+          call,
+      std::shared_ptr<core::SelfIdentityCache> identity,
+      core::SelfIdentityOrigin origin) -> asio::awaitable<void>;
+
+  auto send_file_query(
+      obcx::onebot11::bot::detail::FileQueryKind kind, std::string parameters,
+      std::uint64_t echo,
+      std::shared_ptr<obcx::onebot11::bot::standard::detail::StandardCallState>
+          call,
+      std::shared_ptr<core::SelfIdentityCache> identity,
+      core::SelfIdentityOrigin origin) -> asio::awaitable<void>;
 
 private:
-  /**
-   * @brief WebsocketClient 的消息处理回调。
-   * @param ec 错误码。如果无错误，则为空。
-   * @param message 消息内容。如果连接断开，则为空。
-   */
-  void on_ws_message(const beast::error_code &ec, const std::string &message);
-
-  /**
-   * @brief 启动一次新的连接尝试。
-   */
-  void do_connect();
-
-  /**
-   * @brief 安排一次重连。
-   */
-  void schedule_reconnect();
-
-  asio::io_context &ioc_;
-  adapter::onebot11::ProtocolAdapter &adapter_;
-  EventCallback event_callback_;
-
-  std::shared_ptr<WebsocketClient> ws_client_;
-  asio::steady_timer reconnect_timer_;
-
-  // 用于串行化所有发送操作的strand
-  asio::strand<asio::io_context::executor_type> send_strand_;
-
-  std::string host_;
-  uint16_t port_{0};
-  std::string access_token_;
-  std::chrono::milliseconds action_timeout_{30000};
-  bool is_running_ = false;
-
-  std::shared_ptr<detail::ActionRequestTracker> action_requests_;
-
-  // 连接状态跟踪
-  std::atomic_bool is_connected_ = false;
+  struct ConnectionState;
+  struct StandardRequest;
+  std::shared_ptr<ConnectionState> connection_;
 };
 
 } // namespace obcx::network

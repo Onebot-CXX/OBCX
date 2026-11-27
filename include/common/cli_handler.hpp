@@ -49,6 +49,8 @@ public:
     OutputCallback output_cb = nullptr;
     std::function<void()> shutdown_cb = nullptr;
     ReloadCallback reload_cb = nullptr;
+    std::function<std::string()> memory_stats_cb = nullptr;
+    std::function<std::string(const std::string &)> memory_dump_cb = nullptr;
   };
 
   /**
@@ -72,6 +74,16 @@ public:
    * \endif
    */
   explicit CliHandler(Context ctx);
+
+  enum class CommandDisposition { Continue, Stop, Unknown };
+
+  // Unknown stays silent for stdin and the TUI. Callers that need a reply,
+  // such as the control pipes, inspect the disposition themselves.
+  // dispatch does not signal process shutdown. After any reply that must be
+  // delivered first, the caller commits a Stop disposition with request_stop.
+  auto dispatch(const std::string &line) -> CommandDisposition;
+
+  static void request_stop(Context &ctx);
 
   /**
    * \if CHINESE
@@ -138,6 +150,8 @@ private:
    */
   static auto handle_log_level(Context &ctx, const std::string &args) -> bool;
   static auto handle_reload(Context &ctx, const std::string &args) -> bool;
+  static auto handle_memory_stats(Context &ctx, const std::string &args)
+      -> bool;
 
   Context ctx_;
   std::unordered_map<std::string, CommandHandler> handlers_;

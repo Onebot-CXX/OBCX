@@ -1,12 +1,21 @@
 #include "telegram/adapter/protocol_adapter.hpp"
 #include "common/json_utils.hpp"
 #include "common/logger.hpp"
+#include "core/bot/operation_error.hpp"
 
 #include <nlohmann/json.hpp>
 
 namespace obcx::adapter::telegram {
 
 namespace {
+
+// Never quotes the update itself: raw updates can carry sensitive locators.
+auto describe(const std::exception &error) -> std::string {
+  if (const auto *json_error =
+          dynamic_cast<const nlohmann::json::exception *>(&error))
+    return common::JsonUtils::describe_error(*json_error);
+  return obcx::bot::redact_bot_diagnostic(error.what());
+}
 
 struct FormattedTelegramText {
   std::string text;
@@ -52,7 +61,7 @@ auto ProtocolAdapter::parse_event(std::string_view json_str)
     -> std::optional<common::Event> {
   try {
     auto json = nlohmann::json::parse(json_str);
-    OBCX_DEBUG("Parsing event: {}", json_str);
+    OBCX_TRACE("Parsing Telegram update ({} bytes)", json_str.size());
 
     if (json.contains("update_id")) {
       if (json.contains("message")) {
@@ -76,8 +85,8 @@ auto ProtocolAdapter::parse_event(std::string_view json_str)
     OBCX_DEBUG("No update_id field in JSON");
 
     return std::nullopt;
-  } catch (const std::exception &e) {
-    OBCX_ERROR("Failed to parse event: {}. JSON: {}", e.what(), json_str);
+  } catch (const std::exception &error) {
+    OBCX_WARN("Telegram update ignored: {}", describe(error));
     return std::nullopt;
   }
 }
@@ -91,7 +100,8 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
     event.time = std::chrono::system_clock::now();
     event.post_type = "message";
     event.type = common::EventType::message;
-    // TODO: Bot ID should be set properly in a real implementation
+    // Bot API updates do not carry the receiving bot identity. The platform
+    // adapter deliberately does not admit this legacy placeholder as a user.
     event.self_id = "0";
 
     // Keep the raw payload around for handlers that need fields beyond the
@@ -105,14 +115,14 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
 
     if (message.contains("message_id")) {
       event.message_id = std::to_string(message["message_id"].get<int64_t>());
-      OBCX_DEBUG("Extracted message_id: {}", event.message_id);
+      OBCX_TRACE("Extracted message_id: {}", event.message_id);
     }
 
     if (message.contains("from")) {
       auto from = message["from"];
       if (from.contains("id")) {
         event.user_id = std::to_string(from["id"].get<int64_t>());
-        OBCX_DEBUG("Extracted user_id: {}", event.user_id);
+        OBCX_TRACE("Extracted user_id: {}", event.user_id);
       }
     }
 
@@ -120,16 +130,16 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
       auto chat = message["chat"];
       if (chat.contains("id")) {
         std::string chat_id = std::to_string(chat["id"].get<int64_t>());
-        OBCX_DEBUG("Extracted chat_id: {}", chat_id);
+        OBCX_TRACE("Extracted chat_id: {}", chat_id);
 
         if (chat.contains("type")) {
           std::string chat_type = chat["type"];
-          OBCX_DEBUG("Chat type: {}", chat_type);
+          OBCX_TRACE("Extracted Telegram chat type");
 
           if (chat_type == "supergroup" || chat_type == "group") {
             event.group_id = chat_id;
             event.message_type = "group";
-            OBCX_DEBUG("Set group_id: {}", chat_id);
+            OBCX_TRACE("Set group_id: {}", chat_id);
           } else if (chat_type == "private") {
             event.message_type = "private";
           } else if (chat_type == "channel") {
@@ -141,7 +151,8 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
 
     if (message.contains("text")) {
       event.raw_message = message["text"];
-      OBCX_DEBUG("Extracted message text: {}", event.raw_message);
+      OBCX_TRACE("Extracted Telegram text ({} bytes)",
+                 event.raw_message.size());
 
       common::MessageSegment segment;
       segment.type = "text";
@@ -156,7 +167,7 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
         std::string file_id = photo["file_id"];
 
         event.raw_message = std::string("[Photo]");
-        OBCX_DEBUG("Extracted photo file_id: {}", file_id);
+        OBCX_TRACE("Extracted Telegram photo attachment");
 
         common::MessageSegment segment;
         segment.type = "image";
@@ -172,7 +183,7 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
       std::string file_id = sticker["file_id"];
 
       event.raw_message = std::string("[Sticker]");
-      OBCX_DEBUG("Extracted sticker file_id: {}", file_id);
+      OBCX_TRACE("Extracted Telegram sticker attachment");
 
       common::MessageSegment segment;
 
@@ -194,7 +205,7 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
       std::string file_id = video["file_id"];
 
       event.raw_message = std::string("[Video]");
-      OBCX_DEBUG("Extracted video file_id: {}", file_id);
+      OBCX_TRACE("Extracted Telegram video attachment");
 
       common::MessageSegment segment;
       segment.type = "video";
@@ -221,7 +232,7 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
       std::string file_id = animation["file_id"];
 
       event.raw_message = std::string("[Animation]");
-      OBCX_DEBUG("Extracted animation file_id: {}", file_id);
+      OBCX_TRACE("Extracted Telegram animation attachment");
 
       common::MessageSegment segment;
       segment.type = "animation";
@@ -248,7 +259,7 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
       std::string file_id = document["file_id"];
 
       event.raw_message = std::string("[Document]");
-      OBCX_DEBUG("Extracted document file_id: {}", file_id);
+      OBCX_TRACE("Extracted Telegram document attachment");
 
       common::MessageSegment segment;
       segment.type = "document";
@@ -274,7 +285,7 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
       std::string file_id = audio["file_id"];
 
       event.raw_message = std::string("[Audio]");
-      OBCX_DEBUG("Extracted audio file_id: {}", file_id);
+      OBCX_TRACE("Extracted Telegram audio attachment");
 
       common::MessageSegment segment;
       segment.type = "audio";
@@ -300,7 +311,7 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
       std::string file_id = voice["file_id"];
 
       event.raw_message = std::string("[Voice]");
-      OBCX_DEBUG("Extracted voice file_id: {}", file_id);
+      OBCX_TRACE("Extracted Telegram voice attachment");
 
       common::MessageSegment segment;
       segment.type = "voice";
@@ -317,7 +328,7 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
       std::string file_id = video_note["file_id"];
 
       event.raw_message = std::string("[Video Note]");
-      OBCX_DEBUG("Extracted video_note file_id: {}", file_id);
+      OBCX_TRACE("Extracted Telegram video-note attachment");
 
       common::MessageSegment segment;
       segment.type = "video_note";
@@ -336,10 +347,17 @@ auto ProtocolAdapter::parse_message_event(const nlohmann::json &update_json)
 
     event.font = 0; // Not applicable for Telegram
 
-    OBCX_DEBUG("Successfully parsed event");
+    // Ordinary supergroup reply chains also carry message_thread_id.
+    std::string topic_id = "none";
+    if (message.value("is_topic_message", false) &&
+        message.contains("message_thread_id")) {
+      topic_id = std::to_string(message["message_thread_id"].get<int64_t>());
+    }
+    OBCX_TRACE("Successfully parsed event: group_id={} topic_id={}",
+               event.group_id.value_or("none"), topic_id);
     return event;
-  } catch (const std::exception &e) {
-    OBCX_ERROR("Failed to parse event: {}", e.what());
+  } catch (const std::exception &error) {
+    OBCX_WARN("Telegram message ignored: {}", describe(error));
     return std::nullopt;
   }
 }
@@ -357,7 +375,7 @@ auto ProtocolAdapter::parse_edited_message_event(
               std::get_if<common::MessageEvent>(&event_opt.value())) {
         msg_event->data["is_edited"] = true;
         msg_event->sub_type = "edited";
-        OBCX_DEBUG("Marked as edit message: message_id={}",
+        OBCX_TRACE("Marked as edit message: message_id={}",
                    msg_event->message_id);
         return event_opt;
       }
@@ -381,13 +399,13 @@ auto ProtocolAdapter::parse_channel_post_event(
 
 auto ProtocolAdapter::parse_edited_channel_post_event(
     const nlohmann::json &update_json) -> std::optional<common::Event> {
-  // For now, we'll treat edited channel posts similar to regular messages
-  // In a full implementation, we might want to handle them differently
+  // Preserve the observed update kind even if edit_date is unavailable. The
+  // ordinary edit parser adds the marker without inventing an edit timestamp.
   if (update_json.contains("edited_channel_post")) {
     auto update_copy = update_json;
-    update_copy["message"] = update_copy["edited_channel_post"];
+    update_copy["edited_message"] = update_copy["edited_channel_post"];
     update_copy.erase("edited_channel_post");
-    return parse_message_event(update_copy);
+    return parse_edited_message_event(update_copy);
   }
   return std::nullopt;
 }
@@ -404,7 +422,8 @@ auto ProtocolAdapter::parse_callback_query_event(
       event.time = std::chrono::system_clock::now();
       event.post_type = "notice";
       event.type = common::EventType::notice;
-      // TODO: Bot ID should be set properly in a real implementation
+      // Bot API updates do not carry the receiving bot identity. The platform
+      // adapter deliberately does not admit this legacy placeholder as a user.
       event.self_id = "0";
       event.notice_type = "callback_query";
 
@@ -421,11 +440,11 @@ auto ProtocolAdapter::parse_callback_query_event(
             callback_query["message"]["chat"]["id"].get<int64_t>());
       }
 
-      OBCX_DEBUG("Successfully parsed callback query event");
+      OBCX_TRACE("Successfully parsed callback query event");
       return event;
     }
-  } catch (const std::exception &e) {
-    OBCX_ERROR("Failed to parse callback query event: {}", e.what());
+  } catch (const std::exception &error) {
+    OBCX_WARN("Telegram button press ignored: {}", describe(error));
   }
 
   return std::nullopt;
@@ -528,7 +547,7 @@ auto ProtocolAdapter::serialize_send_topic_message_request(
 
         if (reply_to_message_id.has_value()) {
           json["reply_to_message_id"] = reply_to_message_id.value();
-          OBCX_DEBUG("sendSticker added reply message ID: {}",
+          OBCX_TRACE("sendSticker added reply message ID: {}",
                      reply_to_message_id.value());
         }
 
@@ -596,7 +615,7 @@ auto ProtocolAdapter::serialize_send_topic_message_request(
 
         if (reply_to_message_id.has_value()) {
           json["reply_to_message_id"] = reply_to_message_id.value();
-          OBCX_DEBUG("sendVideo added reply message ID: {}",
+          OBCX_TRACE("sendVideo added reply message ID: {}",
                      reply_to_message_id.value());
         }
 
@@ -636,7 +655,7 @@ auto ProtocolAdapter::serialize_send_topic_message_request(
 
         if (reply_to_message_id.has_value()) {
           json["reply_to_message_id"] = reply_to_message_id.value();
-          OBCX_DEBUG("sendVideoNote added reply message ID: {}",
+          OBCX_TRACE("sendVideoNote added reply message ID: {}",
                      reply_to_message_id.value());
         }
 
@@ -718,7 +737,7 @@ auto ProtocolAdapter::serialize_send_topic_message_request(
 
         if (reply_to_message_id.has_value()) {
           json["reply_to_message_id"] = reply_to_message_id.value();
-          OBCX_DEBUG("sendAudio added reply message ID: {}",
+          OBCX_TRACE("sendAudio added reply message ID: {}",
                      reply_to_message_id.value());
         }
 
@@ -757,7 +776,7 @@ auto ProtocolAdapter::serialize_send_topic_message_request(
 
         if (reply_to_message_id.has_value()) {
           json["reply_to_message_id"] = reply_to_message_id.value();
-          OBCX_DEBUG("sendVoice added reply message ID: {}",
+          OBCX_TRACE("sendVoice added reply message ID: {}",
                      reply_to_message_id.value());
         }
 
@@ -792,7 +811,7 @@ auto ProtocolAdapter::serialize_send_topic_message_request(
 
         if (reply_to_message_id.has_value()) {
           json["reply_to_message_id"] = reply_to_message_id.value();
-          OBCX_DEBUG("sendDocument added reply message ID: {}",
+          OBCX_TRACE("sendDocument added reply message ID: {}",
                      reply_to_message_id.value());
         }
 
@@ -821,7 +840,7 @@ auto ProtocolAdapter::serialize_send_topic_message_request(
 
   if (reply_to_message_id.has_value()) {
     json["reply_to_message_id"] = reply_to_message_id.value();
-    OBCX_DEBUG("Added reply message ID: {}", reply_to_message_id.value());
+    OBCX_TRACE("Added reply message ID: {}", reply_to_message_id.value());
   }
 
   if (echo.has_value()) {

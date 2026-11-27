@@ -28,9 +28,25 @@
   V1 actor ABI, fixed-shard scheduler, runtime engine selection, and
   in-process fallback behavior. Existing binaries and manifests must be
   repackaged as canonical ABI 2 actors.
+- **Bot component cutover**: removed `IBot`, provider bot interfaces,
+  `QQBot`/`TGBot`, `BotRegistry`, live-bot RTTI wrappers, and the legacy bot
+  factory. External actor code must use `BotOperationClient`.
+- **Strict bot configuration**: bot tables now require exact `surface` and
+  `transport` fields plus variant-specific connection keys with explicit
+  `_ms` units. Legacy `type`, `plugins`, `timeout`, aliases, unknown keys, and
+  Telegram WebSocket are rejected.
 
 ### Added
 
+- Typed Telegram group-member lookup (`GetTelegramGroupMemberRequest`,
+  `telegram.group_member.get`) through the data-only bot gateway, with scoped
+  identity validation and public profile fields. OneBot member results now also
+  expose available role, sex, age, area and level fields.
+- `chat_llm` now offers optional `get_user_info(user_id)` lookups for visible
+  conversation participants on QQ and Telegram. Direct and proactive chats can
+  look up profiles before their final action, within `max_tool_steps`; results
+  are transient and lookup failures remain recoverable. Telegram support needs
+  the updated core/SDK, not just an actor hot reload.
 - Typed `handle` overload discovery, exact reflected dispatch, ADL JSON
   decoding, typed `ActorResult::emit`, and compile-time signature diagnostics.
 - Actor-aware validation and `obcx --validate-config`, both of which inspect
@@ -45,14 +61,17 @@
 - Isolated Release verification, continuous installed-pipeline soak, atomic
   deployment rollback rehearsal, and deterministic coordinated artifact
   preparation tools.
+- Installation-scoped component/capability registry, dependency-DAG
+  validation, transactional startup, reverse shutdown, reviewed OneBot and
+  Telegram recipes, native operation endpoints, event ingress, and Telegram
+  command-catalog capability.
 
 ### Changed
 
 - Bridge, message-store, local checkout layout, template, examples, runtime
   entry source, documentation, and package tooling now use actor terminology.
-- Bridge protocol-specific access now uses installed `IQQBot` and
-  `ITelegramBot` capability interfaces rather than concrete implementation
-  headers.
+- Bridge and `chat_llm` bot access now uses the installed, data-only
+  `BotOperationClient`; provider components and transports remain process-only.
 - Installed executables use a relocatable runtime-library search path so an
   installed OBCX prefix starts without `LD_LIBRARY_PATH`.
 

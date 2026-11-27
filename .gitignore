@@ -69,6 +69,7 @@ docs/*
 !docs/api/
 docs/api/*
 !docs/api/README.md
+!docs/api/onebot11-forward.md
 !docs/roadmaps/
 !docs/roadmaps/actor-runtime-v2-native-coroutine-roadmap.md
 !docs/architecture/
@@ -85,14 +86,20 @@ logs/
 vcpkg_installed/
 vcpkg.json
 .direnv/
+dev/
 
-# Local config
+# Local config and independent package repositories
 local_actor/
+local_library/
+local_config/
+.package-state/
+packages.toml
 actors.toml
 # Retired local checkouts/config are ignored but never parsed by the build.
 local_plugin/
 plugins.toml
 config.toml
+secrets.toml
 AGENTS.md
 CLAUDE.md
 PROGRESS.md
