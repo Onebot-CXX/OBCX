@@ -86,7 +86,8 @@ jobs:
             -DOBCX_PACKAGES_WORKSPACE="$PWD/packages.toml" \
             -DOBCX_PACKAGES_CACHE="$PWD/build/package-state/sources" \
             -DOBCX_PACKAGES_STATE_DIR="$PWD/build/package-state/cmake" \
-            -DOBCX_PACKAGES_MODE=development
+            -DOBCX_PACKAGES_MODE=development \
+            -DOBCX_PACKAGES_NETWORK=deny
 
       - name: Build
         run: |
