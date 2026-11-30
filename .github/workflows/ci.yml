@@ -83,7 +83,6 @@ jobs:
         run: |
           nix develop .#ci --command cmake -G Ninja -B build -S . \
             -DCMAKE_BUILD_TYPE=Release \
-            -DOBCX_BUILD_BENCHMARKS=OFF \
             -DOBCX_PACKAGES_WORKSPACE="$PWD/packages.toml" \
             -DOBCX_PACKAGES_CACHE="$PWD/build/package-state/sources" \
             -DOBCX_PACKAGES_STATE_DIR="$PWD/build/package-state/cmake" \

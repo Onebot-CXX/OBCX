@@ -61,7 +61,6 @@ build/
 build-*/
 .worktrees/
 __pycache__/
-benchmarks/evidence/
 
 # Doc
 docs/*

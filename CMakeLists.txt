@@ -213,8 +213,6 @@ if(OBCX_ENABLE_IO_URING)
   endif()
 endif()
 
-option(OBCX_BUILD_BENCHMARKS "Build repeatable benchmark executables" OFF)
-
 # Operator-approved default: ordinary builds keep the system allocator.
 option(OBCX_ENABLE_JEMALLOC_PROFILING
        "Link the application with profiling-capable jemalloc" OFF)
@@ -252,7 +250,3 @@ add_subdirectory(src)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 include(OBCXPackages)
 obcx_load_configured_workspace()
-
-if(OBCX_BUILD_BENCHMARKS)
-  add_subdirectory(benchmarks)
-endif()

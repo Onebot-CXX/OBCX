@@ -67,7 +67,6 @@ nix develop "$REPO#ci" --command cmake \
   -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_UNITY_BUILD=OFF \
   -DCMAKE_INSTALL_PREFIX=/opt/obcx -DCMAKE_INSTALL_LIBDIR=lib \
   -DENABLE_DEBUG_TRACE=OFF -DOBCX_ENABLE_IO_URING=ON \
-  -DOBCX_BUILD_BENCHMARKS=OFF \
   -DOBCX_PACKAGES_WORKSPACE="$WORK/source/packages.toml" \
   -DOBCX_PACKAGES_CACHE="$WORK/package-state/sources" \
   -DOBCX_PACKAGES_STATE_DIR="$WORK/package-state/cmake" \

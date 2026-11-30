@@ -23,8 +23,6 @@ excludes = [
 command = "clang-format"
 options = ["-i", "--style=file:.clang-format"]
 includes = [
-  "benchmarks/**/*.cpp",
-  "benchmarks/**/*.hpp",
   "include/**/*.hpp",
   "src/**/*.cpp",
   "src/**/*.hpp",
